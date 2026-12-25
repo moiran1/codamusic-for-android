@@ -112,7 +112,7 @@ fun WebLoginDialog(
                 factory = { ctx ->
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
-                        settings.domStorageAccess = true
+                        settings.domStorageEnabled = true
                         session.userAgent?.let { settings.userAgentString = it }
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)

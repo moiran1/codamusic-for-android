@@ -201,7 +201,8 @@ class ScriptPlatform(
         val out = mutableListOf<Song>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val id = o.optString("id").ifBlank { continue }
+            val id = o.optString("id")
+            if (id.isBlank()) continue
             val artists = parseArtistCredits(o.opt("artists"))
             val album = when (val al = o.opt("album")) {
                 is String -> AlbumRef(name = al)

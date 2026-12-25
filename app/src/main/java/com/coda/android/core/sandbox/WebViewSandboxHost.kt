@@ -72,7 +72,7 @@ class WebViewSandboxHost(private val appContext: Context) {
         if (existing != null) return existing
         val wv = WebView(appContext).apply {
             settings.javaScriptEnabled = true
-            settings.domStorageAccess = false
+            settings.domStorageEnabled = false
             settings.allowFileAccess = true
             settings.allowContentAccess = false
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
