@@ -1,5 +1,6 @@
 package com.coda.android.ui.screens
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
@@ -33,11 +34,14 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -64,13 +68,16 @@ import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.model.NavLayoutMode
 import com.coda.android.core.plugins.PluginSourceIndexItem
+import com.coda.android.core.plugins.PluginUpdateCandidate
 import com.coda.android.core.plugins.extractUrlsFromMultilineText
 import com.coda.android.ui.components.CenteredModalContainer
 import com.coda.android.ui.components.CodaInputBox
 import com.coda.android.ui.components.LogsModal
+import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
 import com.coda.android.ui.theme.paletteFor
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -85,10 +92,16 @@ fun SettingsScreen(
     val layoutMode by runtime.navLayoutMode.collectAsState()
     val animEnabled by runtime.transitionAnimEnabled.collectAsState()
     val vinylEnabled by runtime.vinylModeEnabled.collectAsState()
+    val visualizerEnabled by runtime.visualizerEnabled.collectAsState()
+    val fadeDurationMs by runtime.fadeDurationMs.collectAsState()
+    val lyricFontScale by runtime.lyricFontScale.collectAsState()
     val playerUi by runtime.player.uiState.collectAsState()
     val pluginVersion by runtime.pluginManager.version.collectAsState()
     val logs by runtime.pluginManager.logs.collectAsState()
     val navOrder by runtime.navTabOrder.collectAsState()
+    val priorityOrder by runtime.priorityOrder.collectAsState()
+    val accounts by runtime.accounts.collectAsState()
+    val downloads by runtime.downloadedTracks.collectAsState()
     val savedSources by runtime.pluginSources.collectAsState()
 
     var activeMenu by remember { mutableStateOf("root") }
@@ -99,6 +112,8 @@ fun SettingsScreen(
     var showLxPasteDialog by remember { mutableStateOf(false) }
     var lxPasteCode by remember { mutableStateOf("") }
     var sourceItems by remember { mutableStateOf<List<PluginSourceIndexItem>>(emptyList()) }
+    var updateCandidates by remember { mutableStateOf<List<PluginUpdateCandidate>>(emptyList()) }
+    var checkingUpdates by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var installingUrl by remember { mutableStateOf("") }
 
@@ -107,6 +122,11 @@ fun SettingsScreen(
         val clip = cm.primaryClip ?: return ""
         if (clip.itemCount <= 0) return ""
         return clip.getItemAt(0).coerceToText(context)?.toString()?.trim().orEmpty()
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
     fun setMenu(next: String) {
@@ -127,9 +147,7 @@ fun SettingsScreen(
                 val res = runCatching { runtime.pluginManager.installLxScriptFromUrl(u) }
                 if (res.isSuccess) okCount++ else failCount++
             }
-            if (okCount > 0 && failCount == 0 && clearInputOnSuccess) {
-                lxUrlsText = ""
-            }
+            if (okCount > 0 && failCount == 0 && clearInputOnSuccess) lxUrlsText = ""
             runtime.showToast(
                 if (failCount == 0) "已导入 $okCount 个洛雪音源"
                 else "导入完成：成功 $okCount，失败 $failCount（详情见运行日志）"
@@ -182,10 +200,11 @@ fun SettingsScreen(
 
     val installedPlugins = remember(pluginVersion) { runtime.pluginManager.getInstalledPlugins() }
     val lxScripts = remember(pluginVersion) { runtime.pluginManager.getLxScripts() }
-    val activePlatforms = remember(pluginVersion) { runtime.pluginManager.getEnabledPlatforms() }
+    val activePlatforms = remember(pluginVersion, priorityOrder) { runtime.pluginManager.getEnabledPlatforms() }
+    val downloadMb = downloads.sumOf { it.sizeBytes } / (1024f * 1024f)
 
     Box(modifier = Modifier.fillMaxSize().background(palette.canvasBg)) {
-        // 底层：设置主页常驻（1:1 对齐鸿蒙截图 1）
+        // 底层：设置主页（1:1 对齐鸿蒙截图 1 的 5 张大卡片）
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             Text(
                 "设置与插件",
@@ -195,7 +214,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
             )
             Text(
-                "运行状态：已激活 ${activePlatforms.size} 个平台 · 插件 ${installedPlugins.size} · 洛雪音源 ${lxScripts.size}",
+                "运行状态：已激活 ${activePlatforms.size} 个平台（登录 ${accounts.size} · 离线 ${downloads.size} 首）",
                 color = palette.textSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
@@ -206,13 +225,18 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
-                    SettingsMenuCard(Icons.Rounded.MusicNote, "播放与外观", "${themeId.displayName} · ${playerUi.desiredQuality.label} · ${layoutMode.label}") {
+                    SettingsMenuCard(Icons.Rounded.MusicNote, "播放与外观", "${themeId.displayName} · ${playerUi.desiredQuality.label} · 淡入${fadeDurationMs / 1000}s") {
                         setMenu("playback")
                     }
                 }
                 item {
-                    SettingsMenuCard(Icons.Rounded.SwapVert, "导航顺序与音源优先级", "自定义 6 项一级导航顺序") {
+                    SettingsMenuCard(Icons.Rounded.SwapVert, "音源匹配优先级与导航顺序", "${activePlatforms.size} 个可用源 · 自定义 6 项导航") {
                         setMenu("order")
+                    }
+                }
+                item {
+                    SettingsMenuCard(Icons.Rounded.Person, "平台账号管理", if (accounts.isEmpty()) "尚未登录平台账号" else "已登录 ${accounts.size} 个平台账号") {
+                        setMenu("accounts")
                     }
                 }
                 item {
@@ -221,7 +245,7 @@ fun SettingsScreen(
                     }
                 }
                 item {
-                    SettingsMenuCard(Icons.Rounded.Storage, "存储缓存与日志", "真·边播边缓 ${runtime.cacheManager.getCacheBytes() / (1024 * 1024)} MB / ${runtime.cacheManager.getMaxLimitMb()} MB") {
+                    SettingsMenuCard(Icons.Rounded.Storage, "存储、备份与日志", "缓存 ${runtime.cacheManager.getCacheBytes() / (1024 * 1024)} MB / ${runtime.cacheManager.getMaxLimitMb()} MB · 离线 ${String.format("%.1f", downloadMb)} MB") {
                         setMenu("storage")
                     }
                 }
@@ -243,23 +267,18 @@ fun SettingsScreen(
             exit = if (animEnabled) slideOutHorizontally(tween(200)) { it } else slideOutHorizontally(tween(0)) { 0 }
         ) {
             Column(modifier = Modifier.fillMaxSize().background(palette.canvasBg).statusBarsPadding()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.clickable { setMenu("root") }.padding(end = 8.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(modifier = Modifier.clickable { setMenu("root") }.padding(end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, null, tint = palette.accent)
                         Text("设置", color = palette.accent, fontSize = 15.sp)
                     }
                     Text(
                         when (activeMenu) {
                             "playback" -> "播放与外观"
-                            "order" -> "导航顺序"
+                            "order" -> "优先级与导航"
+                            "accounts" -> "平台账号管理"
                             "plugins" -> "插件与自定义音源"
-                            else -> "存储缓存与日志"
+                            else -> "存储、备份与日志"
                         },
                         color = palette.textPrimary,
                         fontSize = 19.sp,
@@ -277,16 +296,9 @@ fun SettingsScreen(
                             item {
                                 SettingsSectionCard("主题配色（含日间浅色）") {
                                     AppThemeId.entries.chunked(2).forEach { pair ->
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                                        ) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                                             pair.forEach { id ->
-                                                ThemeSwatchCard(
-                                                    id = id,
-                                                    selected = themeId == id,
-                                                    modifier = Modifier.weight(1f)
-                                                ) { runtime.setTheme(id) }
+                                                ThemeSwatchCard(id, themeId == id, Modifier.weight(1f)) { runtime.setTheme(id) }
                                             }
                                         }
                                     }
@@ -302,7 +314,7 @@ fun SettingsScreen(
                                 }
                             }
                             item {
-                                SettingsSectionCard("偏好音质") {
+                                SettingsSectionCard("偏好音质与淡入淡出") {
                                     AudioQuality.entries.chunked(3).forEach { rowItems ->
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                                             rowItems.forEach { q ->
@@ -310,37 +322,88 @@ fun SettingsScreen(
                                             }
                                         }
                                     }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("切歌淡入淡出", color = palette.textSecondary, fontSize = 12.sp)
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        listOf(0L to "关闭", 2000L to "2 秒", 4000L to "4 秒").forEach { (ms, lbl) ->
+                                            ChoiceChip(lbl, fadeDurationMs == ms, Modifier.weight(1f)) { runtime.setFadeDurationMs(ms) }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("默认播放倍速：${playerUi.playbackSpeed}x", color = palette.textSecondary, fontSize = 12.sp)
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
+                                            ChoiceChip("${sp}x", playerUi.playbackSpeed == sp, Modifier.weight(1f)) { runtime.player.setPlaybackSpeed(sp) }
+                                        }
+                                    }
                                 }
                             }
                             item {
-                                SettingsSectionCard("交互与动效") {
+                                SettingsSectionCard("交互、动效与歌词") {
                                     SwitchRow("界面过渡动画", "控制二级页与播放页滑入滑出动效", animEnabled) { runtime.setTransitionAnimEnabled(it) }
                                     SwitchRow("黑胶唱片模式", "播放页使用旋转黑胶盘与唱臂", vinylEnabled) { runtime.setVinylModeEnabled(it) }
+                                    SwitchRow("封面下方频谱波形", "播放页显示居中对称跳动频谱条", visualizerEnabled) { runtime.setVisualizerEnabled(it) }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("播放页歌词缩放：${(lyricFontScale * 100).roundToInt()}%", color = palette.textPrimary, fontSize = 13.sp)
+                                    Slider(
+                                        value = lyricFontScale,
+                                        valueRange = 0.75f..1.45f,
+                                        onValueChange = { runtime.setLyricFontScale(it) },
+                                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                                    )
                                 }
                             }
                         }
 
                         "order" -> {
                             item {
+                                SettingsSectionCard("音源匹配优先级") {
+                                    if (activePlatforms.isEmpty()) Text("暂无已激活平台", color = palette.textMuted, fontSize = 12.sp)
+                                    else activePlatforms.forEachIndexed { idx, p ->
+                                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("${idx + 1}. ${p.displayName} (${p.sourceId})", color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                            Text("上移", color = if (idx > 0) palette.accent else palette.textMuted, fontSize = 12.sp,
+                                                modifier = Modifier.clickable(enabled = idx > 0) { runtime.movePriority(p.sourceId, -1) }.padding(8.dp))
+                                            Text("下移", color = if (idx < activePlatforms.lastIndex) palette.accent else palette.textMuted, fontSize = 12.sp,
+                                                modifier = Modifier.clickable(enabled = idx < activePlatforms.lastIndex) { runtime.movePriority(p.sourceId, 1) }.padding(8.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            item {
                                 SettingsSectionCard("一级导航栏顺序") {
                                     navOrder.forEachIndexed { idx, id ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
+                                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Text("${idx + 1}. ${id.label}", color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                            Text(
-                                                "上移",
-                                                color = if (idx > 0) palette.accent else palette.textMuted,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.clickable(enabled = idx > 0) { runtime.moveTab(idx, -1) }.padding(8.dp)
-                                            )
-                                            Text(
-                                                "下移",
-                                                color = if (idx < navOrder.lastIndex) palette.accent else palette.textMuted,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.clickable(enabled = idx < navOrder.lastIndex) { runtime.moveTab(idx, 1) }.padding(8.dp)
-                                            )
+                                            Text("上移", color = if (idx > 0) palette.accent else palette.textMuted, fontSize = 12.sp,
+                                                modifier = Modifier.clickable(enabled = idx > 0) { runtime.moveTab(idx, -1) }.padding(8.dp))
+                                            Text("下移", color = if (idx < navOrder.lastIndex) palette.accent else palette.textMuted, fontSize = 12.sp,
+                                                modifier = Modifier.clickable(enabled = idx < navOrder.lastIndex) { runtime.moveTab(idx, 1) }.padding(8.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        "accounts" -> {
+                            item {
+                                SettingsSectionCard("已激活平台登录管理") {
+                                    val loginCapable = activePlatforms.filter { it.canLogin() }
+                                    if (loginCapable.isEmpty()) Text("当前没有支持内置网页登录的平台插件", color = palette.textMuted, fontSize = 12.sp)
+                                    else loginCapable.forEach { p ->
+                                        val acc = accounts.firstOrNull { it.provider == p.sourceId }
+                                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${p.displayName} (${platformDisplayLabel(p.sourceId)})", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                                Text(if (acc != null) "已登录：${acc.nickname}" else "未登录", color = if (acc != null) palette.success else palette.textMuted, fontSize = 11.sp)
+                                            }
+                                            if (acc != null) {
+                                                Text("退出", color = palette.danger, fontSize = 12.sp, modifier = Modifier.clickable { runtime.logoutPlatform(p.sourceId) }.padding(8.dp))
+                                            } else {
+                                                Text("登录", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { runtime.loginPlatform(p.sourceId) }.padding(8.dp))
+                                            }
                                         }
                                     }
                                 }
@@ -358,11 +421,7 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("选择本地 .codaplugin 文件", fontSize = 13.sp) }
                                     Spacer(Modifier.height(10.dp))
-                                    CodaInputBox(
-                                        value = pluginUrl,
-                                        onValueChange = { pluginUrl = it },
-                                        placeholder = "或输入 .codaplugin 直链 URL"
-                                    )
+                                    CodaInputBox(pluginUrl, { pluginUrl = it }, "或输入 .codaplugin 直链 URL")
                                     Button(
                                         onClick = {
                                             val u = pluginUrl.trim()
@@ -403,17 +462,14 @@ fun SettingsScreen(
                                                 }
                                                 val urls = extractUrlsFromMultilineText(text)
                                                 val nonEmptyLines = text.lines().count { it.isNotBlank() }
-                                                if (urls.isNotEmpty() && urls.size == nonEmptyLines) {
-                                                    importLxUrls(urls)
-                                                } else {
-                                                    scope.launch {
-                                                        busy = true
-                                                        runCatching {
-                                                            val rec = runtime.pluginManager.installLxScript(text)
-                                                            runtime.showToast("已从剪贴板导入：${rec.name}")
-                                                        }.onFailure { runtime.showToast("剪贴板导入失败：${it.message}") }
-                                                        busy = false
-                                                    }
+                                                if (urls.isNotEmpty() && urls.size == nonEmptyLines) importLxUrls(urls)
+                                                else scope.launch {
+                                                    busy = true
+                                                    runCatching {
+                                                        val rec = runtime.pluginManager.installLxScript(text)
+                                                        runtime.showToast("已从剪贴板导入：${rec.name}")
+                                                    }.onFailure { runtime.showToast("剪贴板导入失败：${it.message}") }
+                                                    busy = false
                                                 }
                                             },
                                             enabled = !busy,
@@ -431,14 +487,7 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("粘贴脚本源码导入", fontSize = 12.sp) }
                                     Spacer(Modifier.height(10.dp))
-                                    CodaInputBox(
-                                        value = lxUrlsText,
-                                        onValueChange = { lxUrlsText = it },
-                                        placeholder = "输入洛雪音源 .js 链接（支持粘贴多个，每行一个）",
-                                        singleLine = false,
-                                        minLines = 2,
-                                        maxLines = 4
-                                    )
+                                    CodaInputBox(lxUrlsText, { lxUrlsText = it }, "输入洛雪音源 .js 链接（支持粘贴多个，每行一个）", singleLine = false, minLines = 2, maxLines = 4)
                                     Button(
                                         onClick = { importLxUrls(extractUrlsFromMultilineText(lxUrlsText), clearInputOnSuccess = true) },
                                         enabled = !busy,
@@ -446,86 +495,96 @@ fun SettingsScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                                     ) { Text("从 URL 批量导入", fontSize = 12.sp) }
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        "卓易通/鸿蒙用户若文件选择器看不到 .js，可直接用「剪贴板导入」「粘贴源码」或从文件管理分享到 Coda。",
-                                        color = palette.textMuted,
-                                        fontSize = 11.sp
-                                    )
                                 }
                             }
                             item {
-                                SettingsSectionCard("从插件源索引安装") {
-                                    CodaInputBox(
-                                        value = indexUrl,
-                                        onValueChange = { indexUrl = it },
-                                        placeholder = "输入索引 JSON 地址"
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val u = indexUrl.trim()
-                                            if (u.isEmpty()) return@Button
-                                            scope.launch {
-                                                busy = true
-                                                runCatching {
-                                                    sourceItems = runtime.pluginManager.fetchPluginSourceIndex(u)
-                                                    runtime.addPluginSource(u)
-                                                    runtime.showToast("获取到 ${sourceItems.size} 个插件")
-                                                }.onFailure { runtime.showToast("拉取失败：${it.message}") }
-                                                busy = false
+                                SettingsSectionCard("从插件源索引安装与检查更新") {
+                                    CodaInputBox(indexUrl, { indexUrl = it }, "输入索引 JSON 地址")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                val u = indexUrl.trim()
+                                                if (u.isEmpty()) return@Button
+                                                scope.launch {
+                                                    busy = true
+                                                    runCatching {
+                                                        sourceItems = runtime.pluginManager.fetchPluginSourceIndex(u)
+                                                        runtime.addPluginSource(u)
+                                                        runtime.showToast("获取到 ${sourceItems.size} 个插件")
+                                                    }.onFailure { runtime.showToast("拉取失败：${it.message}") }
+                                                    busy = false
+                                                }
+                                            },
+                                            enabled = !busy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text(if (busy && installingUrl.isEmpty()) "处理中..." else "拉取源列表", fontSize = 12.sp) }
+                                        Button(
+                                            onClick = {
+                                                if (savedSources.isEmpty()) {
+                                                    runtime.showToast("请先添加至少一个插件源")
+                                                    return@Button
+                                                }
+                                                scope.launch {
+                                                    checkingUpdates = true
+                                                    updateCandidates = runtime.pluginManager.checkPluginUpdates(savedSources)
+                                                    runtime.showToast(if (updateCandidates.isEmpty()) "所有插件均为最新版本" else "发现 ${updateCandidates.size} 个可更新插件")
+                                                    checkingUpdates = false
+                                                }
+                                            },
+                                            enabled = !checkingUpdates && !busy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.accent),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text(if (checkingUpdates) "检查中..." else "检查更新", fontSize = 12.sp) }
+                                    }
+                                    if (updateCandidates.isNotEmpty()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("可更新插件", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        updateCandidates.forEach { u ->
+                                            Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text("${u.pluginName} (${u.currentVersion} → ${u.latestVersion})", color = palette.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                                Text("升级", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(enabled = !busy) {
+                                                    scope.launch {
+                                                        busy = true
+                                                        runCatching {
+                                                            runtime.pluginManager.installPluginFromUrl(u.downloadUrl)
+                                                            updateCandidates = updateCandidates.filterNot { it.pluginId == u.pluginId }
+                                                            runtime.showToast("已更新 ${u.pluginName}")
+                                                        }.onFailure { runtime.showToast("更新失败：${it.message}") }
+                                                        busy = false
+                                                    }
+                                                }.padding(6.dp))
                                             }
-                                        },
-                                        enabled = !busy,
-                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                                    ) { Text(if (busy && installingUrl.isEmpty()) "处理中..." else "拉取源列表", fontSize = 12.sp) }
+                                        }
+                                    }
                                     if (savedSources.isNotEmpty()) {
                                         Spacer(Modifier.height(10.dp))
                                         Text("已保存的插件源", color = palette.textSecondary, fontSize = 11.sp)
                                         savedSources.forEach { savedUrl ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
+                                            Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Text(
-                                                    savedUrl,
-                                                    color = palette.textPrimary,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clickable(enabled = !busy) {
-                                                            indexUrl = savedUrl
-                                                            scope.launch {
-                                                                busy = true
-                                                                runCatching {
-                                                                    sourceItems = runtime.pluginManager.fetchPluginSourceIndex(savedUrl)
-                                                                    runtime.showToast("获取到 ${sourceItems.size} 个插件")
-                                                                }.onFailure { runtime.showToast("拉取失败：${it.message}") }
-                                                                busy = false
-                                                            }
+                                                    savedUrl, color = palette.textPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).clickable(enabled = !busy) {
+                                                        indexUrl = savedUrl
+                                                        scope.launch {
+                                                            busy = true
+                                                            runCatching {
+                                                                sourceItems = runtime.pluginManager.fetchPluginSourceIndex(savedUrl)
+                                                                runtime.showToast("获取到 ${sourceItems.size} 个插件")
+                                                            }.onFailure { runtime.showToast("拉取失败：${it.message}") }
+                                                            busy = false
                                                         }
-                                                        .padding(vertical = 4.dp)
+                                                    }.padding(vertical = 4.dp)
                                                 )
-                                                Text(
-                                                    "删除",
-                                                    color = palette.danger,
-                                                    fontSize = 11.sp,
-                                                    modifier = Modifier
-                                                        .clickable(enabled = !busy) { runtime.removePluginSource(savedUrl) }
-                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
+                                                Text("删除", color = palette.danger, fontSize = 11.sp, modifier = Modifier.clickable(enabled = !busy) { runtime.removePluginSource(savedUrl) }.padding(horizontal = 8.dp, vertical = 4.dp))
                                             }
                                         }
                                     }
                                     sourceItems.forEach { item ->
                                         val isInstallingThis = installingUrl == item.url
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
+                                        Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text("${item.name} ${item.version}", color = palette.textPrimary, fontSize = 13.sp)
                                                 Text(item.description, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -561,12 +620,18 @@ fun SettingsScreen(
                                                 Text("${rec.manifest.name} v${rec.manifest.version}", color = palette.textPrimary, fontSize = 13.sp)
                                                 Text("平台：${rec.manifest.sources.joinToString { it.id }}", color = palette.textSecondary, fontSize = 11.sp)
                                             }
-                                            Text(
-                                                "卸载",
-                                                color = palette.danger,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.clickable { runtime.pluginManager.removePlugin(rec.manifest.id) }.padding(6.dp)
+                                            Switch(
+                                                checked = rec.enabled,
+                                                onCheckedChange = { on ->
+                                                    scope.launch {
+                                                        runCatching { runtime.pluginManager.setPluginEnabled(rec.manifest.id, on) }
+                                                            .onFailure { runtime.showToast("操作失败：${it.message}") }
+                                                    }
+                                                },
+                                                colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
                                             )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("卸载", color = palette.danger, fontSize = 12.sp, modifier = Modifier.clickable { runtime.pluginManager.removePlugin(rec.manifest.id) }.padding(6.dp))
                                         }
                                     }
                                 }
@@ -580,12 +645,18 @@ fun SettingsScreen(
                                                 Text("${rec.name} ${rec.version}", color = palette.textPrimary, fontSize = 13.sp)
                                                 Text(rec.author.ifBlank { "自定义音源" }, color = palette.textSecondary, fontSize = 11.sp)
                                             }
-                                            Text(
-                                                "删除",
-                                                color = palette.danger,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.clickable { runtime.pluginManager.removeLxScript(rec.id) }.padding(6.dp)
+                                            Switch(
+                                                checked = rec.enabled,
+                                                onCheckedChange = { on ->
+                                                    scope.launch {
+                                                        runCatching { runtime.pluginManager.setLxEnabled(rec.id, on) }
+                                                            .onFailure { runtime.showToast("操作失败：${it.message}") }
+                                                    }
+                                                },
+                                                colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
                                             )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("删除", color = palette.danger, fontSize = 12.sp, modifier = Modifier.clickable { runtime.pluginManager.removeLxScript(rec.id) }.padding(6.dp))
                                         }
                                     }
                                 }
@@ -594,7 +665,7 @@ fun SettingsScreen(
 
                         else -> {
                             item {
-                                SettingsSectionCard("边播边缓上限（Media3 SimpleCache）") {
+                                SettingsSectionCard("边播边缓与离线空间") {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         listOf(200, 500, 1024).forEach { mb ->
                                             ChoiceChip(if (mb == 1024) "1 GB" else "$mb MB", runtime.cacheManager.getMaxLimitMb() == mb, Modifier.weight(1f)) {
@@ -605,7 +676,7 @@ fun SettingsScreen(
                                     }
                                     Spacer(Modifier.height(10.dp))
                                     Text(
-                                        "当前已用：${runtime.cacheManager.getCacheBytes() / (1024 * 1024)} MB（同一条流边播边缓，零双倍流量）",
+                                        "播放缓存：${runtime.cacheManager.getCacheBytes() / (1024 * 1024)} MB · 离线下载：${downloads.size} 首（${String.format("%.1f", downloadMb)} MB）",
                                         color = palette.textSecondary,
                                         fontSize = 12.sp
                                     )
@@ -629,6 +700,42 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                            item {
+                                SettingsSectionCard("数据备份与恢复") {
+                                    Text("支持导出/恢复红心喜欢、本地歌单、听歌统计、屏蔽列表、插件源与导航顺序。", color = palette.textSecondary, fontSize = 12.sp)
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = {
+                                                runCatching {
+                                                    val json = runtime.exportBackupJson()
+                                                    copyToClipboard("Coda Backup", json)
+                                                    runtime.showToast("备份 JSON 已复制到剪贴板")
+                                                }.onFailure { runtime.showToast("导出失败：${it.message}") }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("导出到剪贴板", fontSize = 12.sp) }
+                                        Button(
+                                            onClick = {
+                                                val raw = readClipboardText()
+                                                if (raw.isEmpty()) {
+                                                    runtime.showToast("剪贴板为空")
+                                                    return@Button
+                                                }
+                                                runCatching {
+                                                    val msg = runtime.importBackupJson(raw)
+                                                    runtime.showToast(msg)
+                                                }.onFailure { runtime.showToast("恢复失败：${it.message}") }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.textPrimary),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("从剪贴板恢复", fontSize = 12.sp) }
+                                    }
+                                }
+                            }
                         }
                     }
                     item {
@@ -644,26 +751,12 @@ fun SettingsScreen(
         }
 
         if (showLogs) {
-            LogsModal(
-                logs = logs,
-                onClear = { runtime.pluginManager.clearLogs() },
-                onDismiss = { showLogs = false }
-            )
+            LogsModal(logs = logs, onClear = { runtime.pluginManager.clearLogs() }, onDismiss = { showLogs = false })
         }
 
         if (showLxPasteDialog) {
-            CenteredModalContainer(
-                title = "粘贴洛雪音源源码",
-                onDismiss = { showLxPasteDialog = false }
-            ) {
-                CodaInputBox(
-                    value = lxPasteCode,
-                    onValueChange = { lxPasteCode = it },
-                    placeholder = "粘贴完整的洛雪 .js 音源脚本源码...",
-                    singleLine = false,
-                    minLines = 6,
-                    maxLines = 12
-                )
+            CenteredModalContainer(title = "粘贴洛雪音源源码", onDismiss = { showLxPasteDialog = false }) {
+                CodaInputBox(lxPasteCode, { lxPasteCode = it }, "粘贴完整的洛雪 .js 音源脚本源码...", singleLine = false, minLines = 6, maxLines = 12)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = {
@@ -709,18 +802,12 @@ private fun SettingsMenuCard(icon: ImageVector, title: String, subtitle: String,
     val palette = LocalCodaPalette.current
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(palette.surfaceBg)
+            .fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(palette.surfaceBg)
             .border(0.6.dp, palette.hairline, RoundedCornerShape(16.dp))
-            .clickable { onClick() }
-            .padding(14.dp),
+            .clickable { onClick() }.padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(palette.accentSoft),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(palette.accentSoft), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = palette.accent, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
@@ -733,12 +820,7 @@ private fun SettingsMenuCard(icon: ImageVector, title: String, subtitle: String,
 }
 
 @Composable
-private fun ThemeSwatchCard(
-    id: AppThemeId,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
+private fun ThemeSwatchCard(id: AppThemeId, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val palette = LocalCodaPalette.current
     val target = paletteFor(id)
     Row(
@@ -746,36 +828,16 @@ private fun ThemeSwatchCard(
             .clip(RoundedCornerShape(14.dp))
             .background(if (selected) palette.accentSoft else palette.surfaceElevated)
             .border(if (selected) 1.dp else 0.5.dp, if (selected) palette.accentBorder else palette.hairline, RoundedCornerShape(14.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(target.canvasBg)
-                .border(1.5.dp, target.accent, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(target.canvasBg).border(1.5.dp, target.accent, CircleShape), contentAlignment = Alignment.Center) {
             Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(target.accent))
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                id.displayName,
-                color = if (selected) palette.accent else palette.textPrimary,
-                fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1
-            )
-            Text(
-                id.description,
-                color = palette.textMuted,
-                fontSize = 9.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(id.displayName, color = if (selected) palette.accent else palette.textPrimary, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            Text(id.description, color = palette.textMuted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -785,11 +847,8 @@ private fun SettingsSectionCard(title: String, content: @Composable () -> Unit) 
     val palette = LocalCodaPalette.current
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(palette.surfaceBg)
-            .border(0.6.dp, palette.hairline, RoundedCornerShape(18.dp))
-            .padding(16.dp)
+            .fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(palette.surfaceBg)
+            .border(0.6.dp, palette.hairline, RoundedCornerShape(18.dp)).padding(16.dp)
     ) {
         Text(title, color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
@@ -802,20 +861,13 @@ private fun ChoiceChip(label: String, selected: Boolean, modifier: Modifier = Mo
     val palette = LocalCodaPalette.current
     Box(
         modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(17.dp))
+            .height(34.dp).clip(RoundedCornerShape(17.dp))
             .background(if (selected) palette.accentSoft else palette.surfaceElevated)
             .border(0.8.dp, if (selected) palette.accentBorder else palette.hairline, RoundedCornerShape(17.dp))
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            label,
-            color = if (selected) palette.accent else palette.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1
-        )
+        Text(label, color = if (selected) palette.accent else palette.textSecondary, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
     }
 }
 
@@ -827,10 +879,6 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onCheck
             Text(title, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = palette.textSecondary, fontSize = 11.sp)
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
-        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange, colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White))
     }
 }

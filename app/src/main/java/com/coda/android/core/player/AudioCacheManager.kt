@@ -5,8 +5,10 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -19,10 +21,13 @@ import com.coda.android.core.net.OkHttpNetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+private const val PREFETCH_HEAD_BYTES = 512L * 1024L
 
 /**
  * Media3 SimpleCache + CacheDataSource（真·边播边缓，同一条网络流落盘，零双倍流量）。
- * 同时支持 QQ / 汽水加密音频本地解密缓存。
+ * 同时支持 QQ / 汽水加密音频本地解密缓存与下一首首段预热秒切。
  */
 @OptIn(UnstableApi::class)
 class AudioCacheManager(
@@ -32,6 +37,7 @@ class AudioCacheManager(
     private val appContext = context.applicationContext
     private val streamCacheDir = File(appContext.cacheDir, "media3_stream_cache").apply { mkdirs() }
     private val decryptedDir = File(appContext.cacheDir, "decrypted_playback").apply { mkdirs() }
+    private val inflightPrefetches = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var maxLimitMb: Int = 500
@@ -80,6 +86,32 @@ class AudioCacheManager(
             .setCache(simpleCache)
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    /**
+     * 预热下一首首段字节（明文流写 SimpleCache 前 512KB，加密流提前解密落盘），失败静默吞掉绝不影响当前播放。
+     */
+    suspend fun prefetchHead(rawUrl: String, headers: Map<String, String>, cacheKey: String) = withContext(Dispatchers.IO) {
+        if (!inflightPrefetches.add(cacheKey)) return@withContext
+        try {
+            val scheme = ContentDecryption.schemeOfUrl(rawUrl)
+            if (scheme != null) {
+                prepareUri(rawUrl, headers)
+                return@withContext
+            }
+            val remoteUrl = ContentDecryption.stripFragmentUrl(rawUrl)
+            val dataSpec = DataSpec.Builder()
+                .setUri(Uri.parse(remoteUrl))
+                .setPosition(0L)
+                .setLength(PREFETCH_HEAD_BYTES)
+                .setKey(cacheKey)
+                .build()
+            val cacheDataSource = buildDataSourceFactory(headers).createDataSource()
+            val writer = CacheWriter(cacheDataSource, dataSpec, null, null)
+            runCatching { writer.cache() }
+        } finally {
+            inflightPrefetches.remove(cacheKey)
+        }
     }
 
     /**

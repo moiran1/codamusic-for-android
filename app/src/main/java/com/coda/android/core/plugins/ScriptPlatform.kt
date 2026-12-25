@@ -2,6 +2,7 @@ package com.coda.android.core.plugins
 
 import com.coda.android.core.crypto.HostCrypto
 import com.coda.android.core.decryption.ContentDecryption
+import com.coda.android.core.model.AccountRecord
 import com.coda.android.core.model.Album
 import com.coda.android.core.model.AlbumRef
 import com.coda.android.core.model.Artist
@@ -10,6 +11,7 @@ import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.model.LyricsData
 import com.coda.android.core.model.Playlist
 import com.coda.android.core.model.Song
+import com.coda.android.core.model.SongComment
 import com.coda.android.core.player.LyricParser
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,7 +25,10 @@ data class ResolvedAudioStream(
 
 data class HomeFeedData(
     val playlists: List<Playlist>,
-    val songs: List<Song>
+    val songs: List<Song>,
+    val charts: List<Playlist> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val artists: List<Artist> = emptyList()
 )
 
 class ScriptPlatform(
@@ -329,6 +334,124 @@ class ScriptPlatform(
     suspend fun getLikedSongs(): List<Song> {
         if (!hasMember("library@1", "getLikedSongs")) return emptyList()
         return parseSongs(callArr("library@1", "getLikedSongs"))
+    }
+
+    suspend fun getUserAlbums(): List<Album> {
+        if (!hasMember("library@1", "getUserAlbums")) return emptyList()
+        return parseAlbums(callArr("library@1", "getUserAlbums"))
+    }
+
+    suspend fun getFollowedArtists(): List<Artist> {
+        if (!hasMember("library@1", "getFollowedArtists")) return emptyList()
+        return parseArtistsList(callArr("library@1", "getFollowedArtists"))
+    }
+
+    suspend fun getToplists(): List<Playlist> {
+        if (!hasMember("coda.charts@1", "getToplists")) return emptyList()
+        return parsePlaylists(callArr("coda.charts@1", "getToplists"))
+    }
+
+    suspend fun getNewAlbums(limit: Int = 12): List<Album> {
+        if (!hasMember("coda.browse@1", "getNewAlbums")) return emptyList()
+        return parseAlbums(callArr("coda.browse@1", "getNewAlbums", JSONArray().put(limit).put(0)))
+    }
+
+    suspend fun getTopArtists(limit: Int = 12): List<Artist> {
+        if (!hasMember("coda.browse@1", "getTopArtists")) return emptyList()
+        return parseArtistsList(callArr("coda.browse@1", "getTopArtists", JSONArray().put(limit)))
+    }
+
+    suspend fun getPersonalFm(): List<Song> {
+        if (!hasMember("recommendations@1", "getPersonalFm")) return emptyList()
+        return parseSongs(callArr("recommendations@1", "getPersonalFm"))
+    }
+
+    suspend fun getArtistAlbums(artist: Artist, limit: Int = 20): List<Album> {
+        if (!hasMember("catalog@1", "getArtistAlbums")) return emptyList()
+        val aObj = JSONObject().put("id", artist.id).put("name", artist.name)
+        return parseAlbums(callArr("catalog@1", "getArtistAlbums", JSONArray().put(aObj).put(limit).put(0)))
+    }
+
+    suspend fun getSimilarArtists(artist: Artist): List<Artist> {
+        if (!hasMember("catalog@1", "getSimilarArtists")) return emptyList()
+        val aObj = JSONObject().put("id", artist.id).put("name", artist.name)
+        return parseArtistsList(callArr("catalog@1", "getSimilarArtists", JSONArray().put(aObj)))
+    }
+
+    suspend fun getSimilarSongs(song: Song, limit: Int = 20): List<Song> {
+        if (!hasMember("catalog@1", "getSimilarSongs")) return emptyList()
+        return parseSongs(callArr("catalog@1", "getSimilarSongs", JSONArray().put(songToJson(song)).put(limit)))
+    }
+
+    suspend fun getComments(song: Song, limit: Int = 30): Pair<List<SongComment>, List<SongComment>> {
+        if (!hasMember("coda.comments@1", "getComments")) return Pair(emptyList(), emptyList())
+        val obj = callObj("coda.comments@1", "getComments", JSONArray().put(songToJson(song)).put("hot").put(limit).put(0))
+            ?: return Pair(emptyList(), emptyList())
+        val hot = parseComments(obj.optJSONArray("hotComments"))
+        val latest = parseComments(obj.optJSONArray("comments") ?: obj.optJSONArray("items"))
+        return Pair(hot, latest)
+    }
+
+    suspend fun startWebLogin(): AccountRecord? {
+        val member = when {
+            hasMember("auth@1", "webLogin") -> "webLogin"
+            hasMember("auth@1", "login") -> "login"
+            else -> return null
+        }
+        val obj = callObj("auth@1", member) ?: return null
+        val nick = obj.optString("nickname").ifBlank { obj.optString("name", displayName) }
+        return AccountRecord(
+            provider = sourceId,
+            nickname = nick,
+            avatarUrl = obj.optString("avatarUrl"),
+            userId = obj.optString("userId").ifBlank { obj.optString("id") },
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun getAccountStatus(): AccountRecord? {
+        val member = when {
+            hasMember("auth@1", "getAccount") -> "getAccount"
+            hasMember("auth@1", "getStatus") -> "getStatus"
+            else -> return null
+        }
+        val obj = callObj("auth@1", member) ?: return null
+        if (obj.has("loggedIn") && !obj.optBoolean("loggedIn", true)) return null
+        val nick = obj.optString("nickname").ifBlank { obj.optString("name") }
+        if (nick.isBlank() && obj.optString("userId").isBlank()) return null
+        return AccountRecord(
+            provider = sourceId,
+            nickname = nick.ifBlank { displayName },
+            avatarUrl = obj.optString("avatarUrl"),
+            userId = obj.optString("userId").ifBlank { obj.optString("id") },
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun parseComments(arr: JSONArray?): List<SongComment> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<SongComment>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val userObj = o.optJSONObject("user")
+            val author = userObj?.optString("nickname")?.takeIf(String::isNotBlank)
+                ?: o.optString("author").ifBlank { "听友" }
+            val avatar = userObj?.optString("avatarUrl")?.takeIf(String::isNotBlank)
+                ?: o.optString("avatarUrl").takeIf(String::isNotBlank)
+            val content = o.optString("content").trim()
+            if (content.isEmpty()) continue
+            out.add(
+                SongComment(
+                    id = o.optString("id", "$i"),
+                    author = author,
+                    avatarUrl = avatar,
+                    content = content,
+                    likedCount = o.optInt("likedCount", o.optInt("likes", 0)),
+                    timeText = o.optString("timeStr").ifBlank { o.optString("timeText") }
+                )
+            )
+        }
+        return out
     }
 
     private fun songToJson(song: Song): JSONObject = JSONObject()

@@ -5,8 +5,15 @@ import com.coda.android.core.decryption.AudioContainer
 import com.coda.android.core.decryption.ContentDecryption
 import com.coda.android.core.decryption.QMCDecryptor
 import com.coda.android.core.model.AppThemeId
+import com.coda.android.core.model.ArtistCredit
+import com.coda.android.core.model.BackupPayload
 import com.coda.android.core.model.LyricsData
+import com.coda.android.core.model.Song
+import com.coda.android.core.plugins.isNewerVersion
+import com.coda.android.core.plugins.resolveCrossPlatformMatch
 import com.coda.android.ui.theme.paletteFor
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import com.coda.android.core.player.LyricClock
 import com.coda.android.core.player.LyricClockAnchor
 import com.coda.android.core.player.LyricParser
@@ -203,5 +210,35 @@ class CoreEngineTest {
         assertTrue(paletteFor(AppThemeId.DAYLIGHT).isLight)
         assertFalse(paletteFor(AppThemeId.CORAL).isLight)
         assertFalse(paletteFor(AppThemeId.MONO).isLight)
+    }
+
+    @Test
+    fun versionCompare_andCrossPlatformSongMatch() {
+        assertTrue(isNewerVersion("0.1.2", "0.2.0"))
+        assertTrue(isNewerVersion("v1.0.0", "1.0.1"))
+        assertFalse(isNewerVersion("1.2.0", "1.2.0"))
+        assertFalse(isNewerVersion("2.0.0", "1.9.9"))
+
+        val target = Song(id = "1", provider = "netease", title = "晴天", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 269_000L)
+        val wrong = Song(id = "2", provider = "qq", title = "七里香", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 299_000L)
+        val right = Song(id = "3", provider = "qq", title = "晴天", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 270_000L)
+        assertEquals("3", resolveCrossPlatformMatch(target, listOf(wrong, right))?.id)
+    }
+
+    @Test
+    fun backupPayload_roundTripSerialization() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val payload = BackupPayload(
+            version = 1,
+            exportedAt = 12345L,
+            likedSongs = listOf(Song(id = "a", provider = "netease", title = "夜曲")),
+            dislikedKeys = listOf("qq:bad"),
+            pluginSources = listOf("https://example.com/index.json")
+        )
+        val raw = json.encodeToString(payload)
+        val decoded = json.decodeFromString<BackupPayload>(raw)
+        assertEquals(1, decoded.likedSongs.size)
+        assertEquals("夜曲", decoded.likedSongs[0].title)
+        assertEquals(listOf("qq:bad"), decoded.dislikedKeys)
     }
 }

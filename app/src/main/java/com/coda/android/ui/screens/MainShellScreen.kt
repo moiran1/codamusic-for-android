@@ -139,6 +139,10 @@ fun MainShellScreen(runtime: AppRuntime) {
                         onOpenStats = {
                             activeTab = NavTabId.STATS
                             detailStack.clear()
+                        },
+                        onOpenSettings = {
+                            activeTab = NavTabId.SETTINGS
+                            detailStack.clear()
                         }
                     )
                     NavTabId.STATS -> StatsScreen(
@@ -260,6 +264,7 @@ fun MainShellScreen(runtime: AppRuntime) {
                         runtime = runtime,
                         isWideScreen = isWide,
                         bottomInsetDp = layout.contentBottomInsetDp,
+                        onOpenDetail = { detailStack.add(it) },
                         onClose = { if (detailStack.isNotEmpty()) detailStack.removeAt(detailStack.lastIndex) }
                     )
                 }

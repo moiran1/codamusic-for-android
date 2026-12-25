@@ -45,6 +45,53 @@ internal fun extractUrlsFromMultilineText(raw: String): List<String> =
         .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
         .distinct()
 
+data class PluginUpdateCandidate(
+    val pluginId: String,
+    val pluginName: String,
+    val currentVersion: String,
+    val latestVersion: String,
+    val downloadUrl: String,
+    val sourceUrl: String
+)
+
+internal fun isNewerVersion(current: String, latest: String): Boolean {
+    val cParts = current.trim().removePrefix("v").split(".", "-", "_").mapNotNull { it.toIntOrNull() }
+    val lParts = latest.trim().removePrefix("v").split(".", "-", "_").mapNotNull { it.toIntOrNull() }
+    val maxLen = maxOf(cParts.size, lParts.size)
+    for (i in 0 until maxLen) {
+        val c = cParts.getOrElse(i) { 0 }
+        val l = lParts.getOrElse(i) { 0 }
+        if (l > c) return true
+        if (l < c) return false
+    }
+    return false
+}
+
+internal fun scoreSongMatch(target: Song, candidate: Song): Int {
+    val tTitle = target.title.trim().lowercase()
+    val cTitle = candidate.title.trim().lowercase()
+    if (cTitle.isEmpty()) return 0
+    var score = when {
+        cTitle == tTitle -> 100
+        cTitle.contains(tTitle) || tTitle.contains(cTitle) -> 65
+        else -> 0
+    }
+    val tArtist = target.artistText.substringBefore(" /").trim().lowercase()
+    val cArtist = candidate.artistText.trim().lowercase()
+    if (tArtist.isNotEmpty() && cArtist.contains(tArtist)) score += 35
+    if (target.durationMs > 0L && candidate.durationMs > 0L) {
+        val diff = kotlin.math.abs(target.durationMs - candidate.durationMs)
+        if (diff <= 4_000L) score += 20
+        else if (diff <= 10_000L) score += 10
+    }
+    return score
+}
+
+internal fun resolveCrossPlatformMatch(target: Song, candidates: List<Song>): Song? {
+    val scored = candidates.map { it to scoreSongMatch(target, it) }.maxByOrNull { it.second }
+    return if (scored != null && scored.second >= 60) scored.first else null
+}
+
 class PluginManager(
     private val context: Context,
     private val prefs: AppPreferences,
@@ -283,6 +330,72 @@ class PluginManager(
         bumpVersion()
     }
 
+    suspend fun setPluginEnabled(pluginId: String, enabled: Boolean) {
+        val list = prefs.installedPlugins.map { rec ->
+            if (rec.manifest.id == pluginId) rec.copy(enabled = enabled) else rec
+        }
+        prefs.installedPlugins = list
+        if (enabled) {
+            val rec = list.firstOrNull { it.manifest.id == pluginId }
+            if (rec != null) activatePluginRecord(rec)
+        } else {
+            val rt = pluginRuntimes.remove(pluginId)
+            rt?.listSourceIds()?.forEach { platforms.remove(it) }
+            rt?.dispose()
+        }
+        bumpVersion()
+    }
+
+    suspend fun setLxEnabled(scriptId: String, enabled: Boolean) {
+        val list = prefs.lxScripts.map { rec ->
+            if (rec.id == scriptId) rec.copy(enabled = enabled) else rec
+        }
+        prefs.lxScripts = list
+        if (enabled) {
+            val rec = list.firstOrNull { it.id == scriptId }
+            if (rec != null) activateLxRecord(rec)
+        } else {
+            lxRuntimes.remove(scriptId)?.dispose()
+        }
+        bumpVersion()
+    }
+
+    suspend fun checkPluginUpdates(sourceUrls: List<String>): List<PluginUpdateCandidate> {
+        val installed = prefs.installedPlugins
+        if (installed.isEmpty() || sourceUrls.isEmpty()) return emptyList()
+        val found = linkedMapOf<String, PluginUpdateCandidate>()
+        for (srcUrl in sourceUrls) {
+            val items = runCatching { fetchPluginSourceIndex(srcUrl) }.getOrDefault(emptyList())
+            for (item in items) {
+                val cur = installed.firstOrNull { it.manifest.id == item.id } ?: continue
+                if (item.version.isNotBlank() && isNewerVersion(cur.manifest.version, item.version)) {
+                    found[item.id] = PluginUpdateCandidate(
+                        pluginId = cur.manifest.id,
+                        pluginName = cur.manifest.name,
+                        currentVersion = cur.manifest.version,
+                        latestVersion = item.version,
+                        downloadUrl = item.url,
+                        sourceUrl = srcUrl
+                    )
+                }
+            }
+        }
+        return found.values.toList()
+    }
+
+    suspend fun searchCrossPlatformCandidates(song: Song): List<Pair<String, Song>> {
+        val query = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
+        if (query.isEmpty()) return emptyList()
+        val out = mutableListOf<Pair<String, Song>>()
+        for (p in getEnabledPlatforms()) {
+            if (!p.canSearch()) continue
+            val hits = runCatching { p.searchSongs(query, 5) }.getOrDefault(emptyList())
+            val best = resolveCrossPlatformMatch(song, hits)
+            if (best != null) out.add(p.sourceId to best)
+        }
+        return out
+    }
+
     fun removeLxScript(scriptId: String) {
         lxRuntimes.remove(scriptId)?.dispose()
         prefs.lxScripts = prefs.lxScripts.filterNot { it.id == scriptId }
@@ -295,12 +408,21 @@ class PluginManager(
         val own = ordered.firstOrNull { it.sourceId == song.provider }
         val candidates = if (own != null) listOf(own) + ordered.filter { it.sourceId != own.sourceId } else ordered
 
-        // 1. 优先尝试原生平台插件
+        // 1. 优先尝试原平台直取，跨平台时先按歌名+歌手精准搜索匹配避免 ID 错配
+        val searchQuery = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
         for (p in candidates) {
             if (p.displayName in skipLabels) continue
-            runCatching {
-                p.getAudioUrl(song, quality)
-            }.getOrNull()?.let { return it }
+            if (p.sourceId == song.provider || song.provider.isBlank()) {
+                runCatching { p.getAudioUrl(song, quality) }.getOrNull()?.let { return it }
+            } else if (p.canSearch() && searchQuery.isNotEmpty()) {
+                val matched = runCatching {
+                    val hits = p.searchSongs(searchQuery, 5)
+                    resolveCrossPlatformMatch(song, hits)
+                }.getOrNull()
+                if (matched != null) {
+                    runCatching { p.getAudioUrl(matched, quality) }.getOrNull()?.let { return it }
+                }
+            }
         }
 
         // 2. 回退尝试洛雪自定义音源（按平台代码映射）

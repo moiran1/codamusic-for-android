@@ -1,6 +1,7 @@
 package com.coda.android.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -8,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,14 +27,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -42,22 +50,30 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +85,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -84,6 +101,8 @@ import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.model.DetailRouteTarget
 import com.coda.android.core.model.PlayMode
 import com.coda.android.core.model.PlaybackStatus
+import com.coda.android.core.model.Song
+import com.coda.android.core.model.SongComment
 import com.coda.android.core.player.LYRIC_CLOCK_TICK_MS
 import com.coda.android.core.player.LYRIC_SCROLL_LEAD_MS
 import com.coda.android.core.player.LyricClock
@@ -99,6 +118,7 @@ import com.coda.android.ui.components.VinylDiscView
 import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -109,20 +129,40 @@ fun NowPlayingSheet(
     onClose: () -> Unit
 ) {
     val palette = LocalCodaPalette.current
+    val scope = rememberCoroutineScope()
     val ui by runtime.player.uiState.collectAsState()
     val progress by runtime.player.progressState.collectAsState()
     val vinylMode by runtime.vinylModeEnabled.collectAsState()
+    val visualizerEnabled by runtime.visualizerEnabled.collectAsState()
+    val fadeDurationMs by runtime.fadeDurationMs.collectAsState()
+    val lyricFontScale by runtime.lyricFontScale.collectAsState()
     val likedSongs by runtime.likedSongs.collectAsState()
+    val downloadedTracks by runtime.downloadedTracks.collectAsState()
     val song = ui.currentSong
 
     var showPortraitLyrics by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showSourceSwitcher by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
+    var showTimerModal by remember { mutableStateOf(false) }
+    var showSettingsModal by remember { mutableStateOf(false) }
+    var settingsTab by remember { mutableIntStateOf(0) }
+    var showCommentsModal by remember { mutableStateOf(false) }
+    var showSimilarModal by remember { mutableStateOf(false) }
+    var showArtistPicker by remember { mutableStateOf(false) }
     var showTranslation by remember { mutableStateOf(true) }
     var showRomanization by remember { mutableStateOf(false) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekPreviewMs by remember { mutableFloatStateOf(0f) }
+
+    // 评论 / 相似 / 跨平台匹配状态
+    var commentsLoading by remember { mutableStateOf(false) }
+    var hotComments by remember { mutableStateOf<List<SongComment>>(emptyList()) }
+    var latestComments by remember { mutableStateOf<List<SongComment>>(emptyList()) }
+    var similarLoading by remember { mutableStateOf(false) }
+    var similarSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var crossMatches by remember { mutableStateOf<List<Pair<String, Song>>>(emptyList()) }
+    var crossMatchLoading by remember { mutableStateOf(false) }
 
     // 顶部下拉跟手收起
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -160,8 +200,68 @@ fun NowPlayingSheet(
         LyricParser.findActiveLyricIndex(ui.lyrics, (livePosMs + ui.lyricOffsetMs + LYRIC_SCROLL_LEAD_MS).coerceAtLeast(0L))
     }
 
+    fun openComments() {
+        if (song == null) return
+        showCommentsModal = true
+        commentsLoading = true
+        hotComments = emptyList()
+        latestComments = emptyList()
+        scope.launch {
+            val p = runtime.pluginManager.getPlatform(song.provider)
+            if (p != null) {
+                runCatching { p.getComments(song, 30) }.onSuccess { (hot, latest) ->
+                    hotComments = hot
+                    latestComments = latest
+                }
+            }
+            commentsLoading = false
+        }
+    }
+
+    fun openSimilar() {
+        if (song == null) return
+        showSimilarModal = true
+        similarLoading = true
+        similarSongs = emptyList()
+        scope.launch {
+            val p = runtime.pluginManager.getPlatform(song.provider)
+            val list = if (p != null) {
+                runCatching { p.getSimilarSongs(song, 20) }.getOrDefault(emptyList())
+            } else emptyList()
+            similarSongs = if (list.isNotEmpty()) list else {
+                val firstArtist = song.artistText.substringBefore(" /")
+                if (firstArtist.isNotBlank() && p != null && p.canSearch()) {
+                    runCatching { p.searchSongs(firstArtist, 15) }.getOrDefault(emptyList())
+                        .filterNot { it.stableKey == song.stableKey }
+                } else emptyList()
+            }
+            similarLoading = false
+        }
+    }
+
+    fun openArtistTap() {
+        if (song == null || song.artists.isEmpty()) return
+        if (song.artists.size == 1) {
+            val first = song.artists.first()
+            onOpenArtist(DetailRouteTarget.ArtistTarget(Artist(first.id ?: "", song.provider, first.name, coverUrl = first.coverUrl)))
+        } else {
+            showArtistPicker = true
+        }
+    }
+
+    fun openSourceSwitcher() {
+        if (song == null) return
+        showSourceSwitcher = true
+        crossMatches = emptyList()
+    }
+
     BackHandler {
         when {
+            showArtistPicker -> showArtistPicker = false
+            showSettingsModal -> showSettingsModal = false
+            showCommentsModal -> showCommentsModal = false
+            showSimilarModal -> showSimilarModal = false
+            showTimerModal -> showTimerModal = false
             showQueue -> showQueue = false
             showSourceSwitcher -> showSourceSwitcher = false
             showQualityDialog -> showQualityDialog = false
@@ -171,6 +271,13 @@ fun NowPlayingSheet(
 
     val isPlaying = ui.status == PlaybackStatus.PLAYING
     val liked = song != null && likedSongs.any { it.stableKey == song.stableKey }
+    val downloaded = song != null && downloadedTracks.any { it.song.stableKey == song.stableKey }
+    val timerActive = ui.sleepRemainingSec > 0 || ui.sleepAfterTrack
+    val timerLabel = when {
+        ui.sleepAfterTrack -> "播完"
+        ui.sleepRemainingSec > 0 -> "${(ui.sleepRemainingSec + 59) / 60}分"
+        else -> "定时"
+    }
 
     Box(
         modifier = Modifier
@@ -178,7 +285,6 @@ fun NowPlayingSheet(
             .offset { IntOffset(0, animatedOffsetY.roundToInt().coerceAtLeast(0)) }
             .background(Color(0xFF09090E))
     ) {
-        // 全版本 Android / 卓易通 100% 兼容动态封面流光背景
         FluidAmbientBackground(
             coverUrl = song?.coverUrl,
             accent = palette.accent,
@@ -191,7 +297,7 @@ fun NowPlayingSheet(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // 顶部栏（支持下拉手势收起）
+            // 顶部栏（对齐鸿蒙截图 9/10，支持下拉收起）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -235,7 +341,7 @@ fun NowPlayingSheet(
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color(0x22FFFFFF))
                             .border(0.6.dp, Color(0x2EFFFFFF), RoundedCornerShape(16.dp))
-                            .clickable { if (song != null) showSourceSwitcher = true }
+                            .clickable { openSourceSwitcher() }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }
@@ -248,25 +354,22 @@ fun NowPlayingSheet(
                             .clip(RoundedCornerShape(18.dp))
                             .background(Color(0x22FFFFFF))
                             .border(0.6.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("队列", color = Color(0xEEFFFFFF), fontSize = 12.sp, modifier = Modifier.clickable { showQueue = true })
-                        Text(
-                            if (vinylMode) "黑胶" else "封面",
-                            color = palette.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable { runtime.setVinylModeEnabled(!vinylMode) }
+                        Text("评论", color = Color(0xEEFFFFFF), fontSize = 12.sp, modifier = Modifier.clickable { openComments() })
+                        Text("相似", color = Color(0xEEFFFFFF), fontSize = 12.sp, modifier = Modifier.clickable { openSimilar() })
+                        Icon(
+                            Icons.Rounded.Settings,
+                            "设置",
+                            tint = Color(0xEEFFFFFF),
+                            modifier = Modifier.size(16.dp).clickable { showSettingsModal = true }
                         )
-                        Text("音质", color = Color(0xEEFFFFFF), fontSize = 12.sp, modifier = Modifier.clickable { showQualityDialog = true })
                     }
                 } else {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = if (showPortraitLyrics) "封面" else "歌词",
                             color = Color.White,
@@ -285,17 +388,16 @@ fun NowPlayingSheet(
                                 .clip(CircleShape)
                                 .background(Color(0x24FFFFFF))
                                 .border(0.6.dp, Color(0x2EFFFFFF), CircleShape)
-                                .clickable { runtime.setVinylModeEnabled(!vinylMode) },
+                                .clickable { showSettingsModal = true },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Album, "切换黑胶", tint = if (vinylMode) palette.accent else Color.White, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Settings, "播放页设置", tint = Color.White, modifier = Modifier.size(17.dp))
                         }
                     }
                 }
             }
 
             if (isWideScreen) {
-                // 宽屏双栏：左 44% 黑胶+标题+歌手+频谱，右 56% 逐字歌词
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -308,13 +410,9 @@ fun NowPlayingSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        ArtworkBlock(
-                            coverUrl = song?.coverUrl,
-                            isPlaying = isPlaying,
-                            vinylMode = vinylMode,
-                            accent = palette.accent,
-                            size = 248.dp
-                        )
+                        Crossfade(targetState = song?.coverUrl, animationSpec = tween(360), label = "coverWide") { url ->
+                            ArtworkBlock(url, isPlaying, vinylMode, palette.accent, 248.dp)
+                        }
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -335,22 +433,12 @@ fun NowPlayingSheet(
                                 fontSize = 14.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable(enabled = song != null && song.artists.isNotEmpty()) {
-                                    val first = song!!.artists.first()
-                                    onOpenArtist(
-                                        DetailRouteTarget.ArtistTarget(
-                                            Artist(first.id ?: "", song.provider, first.name, coverUrl = first.coverUrl)
-                                        )
-                                    )
-                                }
+                                modifier = Modifier.clickable(enabled = song != null && song.artists.isNotEmpty()) { openArtistTap() }
                             )
                         }
-                        AudioWaveformVisualizer(
-                            isPlaying = isPlaying,
-                            accentColor = palette.accent,
-                            modifier = Modifier.width(156.dp),
-                            barCount = 24
-                        )
+                        if (visualizerEnabled) {
+                            AudioWaveformVisualizer(isPlaying, palette.accent, Modifier.width(156.dp), barCount = 24)
+                        }
                     }
 
                     LyricPanel(
@@ -358,6 +446,7 @@ fun NowPlayingSheet(
                         livePosMs = livePosMs + ui.lyricOffsetMs,
                         activeIndex = activeLyricIdx,
                         wideMode = true,
+                        fontScale = lyricFontScale,
                         showTranslation = showTranslation,
                         showRomanization = showRomanization,
                         onToggleTranslation = { showTranslation = !showTranslation },
@@ -369,7 +458,6 @@ fun NowPlayingSheet(
                     )
                 }
             } else {
-                // 竖屏：点击封面/胶片切换歌词页，点击歌词空白区返回封面/胶片
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (!showPortraitLyrics) {
                         Column(
@@ -378,18 +466,11 @@ fun NowPlayingSheet(
                             modifier = Modifier.padding(horizontal = 24.dp)
                         ) {
                             Box(modifier = Modifier.clickable { showPortraitLyrics = true }) {
-                                ArtworkBlock(
-                                    coverUrl = song?.coverUrl,
-                                    isPlaying = isPlaying,
-                                    vinylMode = vinylMode,
-                                    accent = palette.accent,
-                                    size = 264.dp
-                                )
+                                Crossfade(targetState = song?.coverUrl, animationSpec = tween(360), label = "coverPort") { url ->
+                                    ArtworkBlock(url, isPlaying, vinylMode, palette.accent, 260.dp)
+                                }
                             }
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = song?.title ?: "未在播放",
                                     color = Color.White,
@@ -402,22 +483,12 @@ fun NowPlayingSheet(
                                     text = if (song != null && song.artists.isNotEmpty()) "${song.artistText} ›" else "轻触封面查看歌词",
                                     color = Color(0xCCFFFFFF),
                                     fontSize = 14.sp,
-                                    modifier = Modifier.clickable(enabled = song != null && song.artists.isNotEmpty()) {
-                                        val first = song!!.artists.first()
-                                        onOpenArtist(
-                                            DetailRouteTarget.ArtistTarget(
-                                                Artist(first.id ?: "", song.provider, first.name, coverUrl = first.coverUrl)
-                                            )
-                                        )
-                                    }
+                                    modifier = Modifier.clickable(enabled = song != null && song.artists.isNotEmpty()) { openArtistTap() }
                                 )
                             }
-                            AudioWaveformVisualizer(
-                                isPlaying = isPlaying,
-                                accentColor = palette.accent,
-                                modifier = Modifier.width(148.dp),
-                                barCount = 22
-                            )
+                            if (visualizerEnabled) {
+                                AudioWaveformVisualizer(isPlaying, palette.accent, Modifier.width(148.dp), barCount = 22)
+                            }
                         }
                     } else {
                         LyricPanel(
@@ -425,6 +496,7 @@ fun NowPlayingSheet(
                             livePosMs = livePosMs + ui.lyricOffsetMs,
                             activeIndex = activeLyricIdx,
                             wideMode = false,
+                            fontScale = lyricFontScale,
                             showTranslation = showTranslation,
                             showRomanization = showRomanization,
                             onToggleTranslation = { showTranslation = !showTranslation },
@@ -448,7 +520,6 @@ fun NowPlayingSheet(
                 )
             }
 
-            // 进度条 + 底控舱
             val dur = progress.durationMs.coerceAtLeast(1L).toFloat()
             val sliderVal = (if (isSeeking) seekPreviewMs else livePosMs.toFloat()).coerceIn(0f, dur)
 
@@ -483,49 +554,33 @@ fun NowPlayingSheet(
                         Text(formatMs(progress.durationMs), color = Color(0xB8FFFFFF), fontSize = 11.sp, textAlign = TextAlign.End, modifier = Modifier.width(40.dp))
                     }
 
-                    // 三段黄金对称底控舱（对齐鸿蒙 v0.8.4）
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            GlassCircleBtn(
-                                icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                tint = if (liked) palette.accent else Color(0xE0FFFFFF),
-                                onClick = { if (song != null) runtime.toggleLike(song) }
-                            )
-                            GlassCircleBtn(
-                                icon = Icons.Rounded.Block,
-                                tint = Color(0xCCFFFFFF),
-                                onClick = { if (song != null) runtime.toggleDislike(song) }
-                            )
-                            GlassCircleBtn(
-                                icon = Icons.Rounded.Add,
-                                tint = Color(0xE0FFFFFF),
-                                onClick = { if (song != null) runtime.openPlaylistPicker(song) }
-                            )
-                            GlassPillBtn(Icons.Rounded.Tune, ui.desiredQuality.label) { showQualityDialog = true }
-                            GlassPillBtn(Icons.Rounded.SwapHoriz, "换源") { if (song != null) showSourceSwitcher = true }
+                            GlassCircleBtn(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (liked) palette.accent else Color(0xE0FFFFFF)) {
+                                if (song != null) runtime.toggleLike(song)
+                            }
+                            GlassCircleBtn(Icons.Rounded.Block, Color(0xCCFFFFFF)) { if (song != null) runtime.toggleDislike(song) }
+                            GlassCircleBtn(Icons.Rounded.Add, Color(0xE0FFFFFF)) { if (song != null) runtime.openPlaylistPicker(song) }
+                            GlassPillBtn(
+                                Icons.Rounded.Tune,
+                                if (ui.playbackSpeed != 1f) "${ui.desiredQuality.label.substringBefore(" ")} · ${ui.playbackSpeed}x"
+                                else ui.desiredQuality.label.substringBefore(" ")
+                            ) { showQualityDialog = true }
+                            GlassPillBtn(Icons.Rounded.SwapHoriz, "换源") { openSourceSwitcher() }
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(18.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = playModeIcon(ui.playMode),
                                 contentDescription = ui.playMode.label,
                                 tint = if (ui.playMode == PlayMode.SEQUENTIAL) Color(0xCCFFFFFF) else palette.accent,
                                 modifier = Modifier.size(28.dp).clip(CircleShape).clickable { runtime.player.cyclePlayMode() }.padding(3.dp)
                             )
-                            Icon(
-                                Icons.Rounded.SkipPrevious,
-                                "上一首",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp).clip(CircleShape).clickable { runtime.player.previous() }
-                            )
-                            // 鸿蒙标志性纯白高质感播放圆钮
+                            Icon(Icons.Rounded.SkipPrevious, "上一首", tint = Color.White, modifier = Modifier.size(34.dp).clip(CircleShape).clickable { runtime.player.previous() })
                             Box(
                                 modifier = Modifier
                                     .size(56.dp)
@@ -539,25 +594,15 @@ fun NowPlayingSheet(
                                     CircularProgressIndicator(color = Color(0xFF14141A), strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
                                 } else {
                                     Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
+                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        null,
                                         tint = Color(0xFF111116),
                                         modifier = Modifier.size(32.dp)
                                     )
                                 }
                             }
-                            Icon(
-                                Icons.Rounded.SkipNext,
-                                "下一首",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp).clip(CircleShape).clickable { runtime.player.next() }
-                            )
-                            Icon(
-                                Icons.Rounded.QueueMusic,
-                                "队列",
-                                tint = Color(0xCCFFFFFF),
-                                modifier = Modifier.size(28.dp).clip(CircleShape).clickable { showQueue = true }.padding(3.dp)
-                            )
+                            Icon(Icons.Rounded.SkipNext, "下一首", tint = Color.White, modifier = Modifier.size(34.dp).clip(CircleShape).clickable { runtime.player.next() })
+                            Icon(Icons.Rounded.QueueMusic, "队列", tint = Color(0xCCFFFFFF), modifier = Modifier.size(28.dp).clip(CircleShape).clickable { showQueue = true }.padding(3.dp))
                         }
 
                         Row(
@@ -566,23 +611,17 @@ fun NowPlayingSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             GlassPillBtn(
-                                icon = null,
-                                text = if (showTranslation) "译文 开" else "译文 关",
-                                active = showTranslation,
-                                onClick = { showTranslation = !showTranslation }
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            GlassPillBtn(
-                                icon = Icons.Rounded.QueueMusic,
-                                text = "队列 ${ui.queue.size}",
-                                onClick = { showQueue = true }
-                            )
+                                icon = if (downloaded) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                                text = if (downloaded) "已下" else "下载",
+                                active = downloaded
+                            ) { if (song != null) runtime.downloadSong(song) }
+                            Spacer(Modifier.width(6.dp))
+                            GlassPillBtn(Icons.Rounded.Timer, timerLabel, active = timerActive) { showTimerModal = true }
                         }
                     }
                 }
             } else {
-                // 竖屏紧凑优雅底控区
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp)) {
                     CodaProgressSlider(
                         value = sliderVal,
                         valueRange = 0f..dur,
@@ -615,12 +654,7 @@ fun NowPlayingSheet(
                             tint = if (ui.playMode == PlayMode.SEQUENTIAL) Color(0xCCFFFFFF) else palette.accent,
                             modifier = Modifier.size(30.dp).clip(CircleShape).clickable { runtime.player.cyclePlayMode() }.padding(3.dp)
                         )
-                        Icon(
-                            Icons.Rounded.SkipPrevious,
-                            "上一首",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp).clip(CircleShape).clickable { runtime.player.previous() }
-                        )
+                        Icon(Icons.Rounded.SkipPrevious, "上一首", tint = Color.White, modifier = Modifier.size(38.dp).clip(CircleShape).clickable { runtime.player.previous() })
                         Box(
                             modifier = Modifier
                                 .size(66.dp)
@@ -633,56 +667,33 @@ fun NowPlayingSheet(
                             if (ui.status == PlaybackStatus.LOADING) {
                                 CircularProgressIndicator(color = Color(0xFF14141A), strokeWidth = 2.6.dp, modifier = Modifier.size(26.dp))
                             } else {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color(0xFF111116),
-                                    modifier = Modifier.size(36.dp)
-                                )
+                                Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Color(0xFF111116), modifier = Modifier.size(36.dp))
                             }
                         }
-                        Icon(
-                            Icons.Rounded.SkipNext,
-                            "下一首",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp).clip(CircleShape).clickable { runtime.player.next() }
-                        )
-                        Icon(
-                            Icons.Rounded.QueueMusic,
-                            "队列",
-                            tint = Color(0xDDFFFFFF),
-                            modifier = Modifier.size(30.dp).clip(CircleShape).clickable { showQueue = true }.padding(3.dp)
-                        )
+                        Icon(Icons.Rounded.SkipNext, "下一首", tint = Color.White, modifier = Modifier.size(38.dp).clip(CircleShape).clickable { runtime.player.next() })
+                        Icon(Icons.Rounded.QueueMusic, "队列", tint = Color(0xDDFFFFFF), modifier = Modifier.size(30.dp).clip(CircleShape).clickable { showQueue = true }.padding(3.dp))
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
 
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        GlassCircleBtn(
-                            icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            tint = if (liked) palette.accent else Color(0xE0FFFFFF),
-                            onClick = { if (song != null) runtime.toggleLike(song) }
-                        )
-                        GlassCircleBtn(
-                            icon = Icons.Rounded.Block,
-                            tint = Color(0xCCFFFFFF),
-                            onClick = { if (song != null) runtime.toggleDislike(song) }
-                        )
-                        GlassCircleBtn(
-                            icon = Icons.Rounded.Add,
-                            tint = Color(0xE0FFFFFF),
-                            onClick = { if (song != null) runtime.openPlaylistPicker(song) }
-                        )
+                        GlassCircleBtn(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (liked) palette.accent else Color(0xE0FFFFFF)) {
+                            if (song != null) runtime.toggleLike(song)
+                        }
+                        GlassCircleBtn(Icons.Rounded.Block, Color(0xCCFFFFFF)) { if (song != null) runtime.toggleDislike(song) }
+                        GlassCircleBtn(Icons.Rounded.Add, Color(0xE0FFFFFF)) { if (song != null) runtime.openPlaylistPicker(song) }
+                        GlassPillBtn(Icons.Rounded.ChatBubbleOutline, "评论") { openComments() }
+                        GlassPillBtn(Icons.Rounded.AutoAwesome, "相似") { openSimilar() }
+                        GlassPillBtn(if (downloaded) Icons.Rounded.CheckCircle else Icons.Rounded.Download, if (downloaded) "已下" else "下载", active = downloaded) {
+                            if (song != null) runtime.downloadSong(song)
+                        }
+                        GlassPillBtn(Icons.Rounded.Timer, timerLabel, active = timerActive) { showTimerModal = true }
                         GlassPillBtn(Icons.Rounded.Tune, ui.desiredQuality.label.substringBefore(" ")) { showQualityDialog = true }
-                        GlassCircleBtn(
-                            icon = Icons.Rounded.SwapHoriz,
-                            tint = Color(0xE0FFFFFF),
-                            onClick = { if (song != null) showSourceSwitcher = true }
-                        )
+                        GlassPillBtn(Icons.Rounded.SwapHoriz, "换源") { openSourceSwitcher() }
                     }
                 }
             }
@@ -702,7 +713,7 @@ fun NowPlayingSheet(
         }
 
         if (showQualityDialog) {
-            CenteredModalContainer(title = "选择播放音质", onDismiss = { showQualityDialog = false }) {
+            CenteredModalContainer(title = "选择播放音质与倍速", onDismiss = { showQualityDialog = false }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AudioQuality.entries.forEach { q ->
                         val active = ui.desiredQuality == q
@@ -716,7 +727,7 @@ fun NowPlayingSheet(
                                     runtime.setDesiredQuality(q)
                                     showQualityDialog = false
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(q.label, color = if (active) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
@@ -728,11 +739,269 @@ fun NowPlayingSheet(
             }
         }
 
+        if (showTimerModal) {
+            CenteredModalContainer(title = "睡眠定时", onDismiss = { showTimerModal = false }) {
+                val options = listOf(0 to "关闭定时", 15 to "15 分钟后", 30 to "30 分钟后", 45 to "45 分钟后", 60 to "60 分钟后")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.forEach { (mins, label) ->
+                        val active = if (mins == 0) !timerActive else (!ui.sleepAfterTrack && (ui.sleepRemainingSec + 59) / 60 == mins)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) palette.accentSoft else palette.surfaceElevated)
+                                .border(0.8.dp, if (active) palette.accentBorder else palette.hairline, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    runtime.player.setSleepTimerMinutes(mins)
+                                    runtime.showToast(if (mins == 0) "已关闭睡眠定时" else "将在 $mins 分钟后暂停播放")
+                                    showTimerModal = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(label, color = if (active) palette.accent else palette.textPrimary, fontSize = 14.sp)
+                            Spacer(Modifier.weight(1f))
+                            if (active && mins > 0) Text(formatMs(ui.sleepRemainingSec * 1000L), color = palette.accent, fontSize = 12.sp)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (ui.sleepAfterTrack) palette.accentSoft else palette.surfaceElevated)
+                            .border(0.8.dp, if (ui.sleepAfterTrack) palette.accentBorder else palette.hairline, RoundedCornerShape(12.dp))
+                            .clickable {
+                                runtime.player.setSleepAfterCurrentTrack()
+                                runtime.showToast("将在播完当前歌曲后暂停")
+                                showTimerModal = false
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text("播完当前歌曲后停止", color = if (ui.sleepAfterTrack) palette.accent else palette.textPrimary, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+
+        if (showSettingsModal) {
+            CenteredModalContainer(title = "播放页设置", onDismiss = { showSettingsModal = false }) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("界面与播放", "歌词设置").forEachIndexed { idx, title ->
+                        val active = settingsTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) palette.accentSoft else palette.surfaceElevated)
+                                .border(0.8.dp, if (active) palette.accentBorder else palette.hairline, RoundedCornerShape(12.dp))
+                                .clickable { settingsTab = idx },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(title, color = if (active) palette.accent else palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                if (settingsTab == 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ModalSwitch("黑胶唱片模式", vinylMode) { runtime.setVinylModeEnabled(it) }
+                        ModalSwitch("音乐频谱波形", visualizerEnabled) { runtime.setVisualizerEnabled(it) }
+                        Text("切歌淡入淡出：${fadeDurationMs / 1000}s", color = palette.textSecondary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(0L to "关闭", 2000L to "2 秒", 4000L to "4 秒").forEach { (ms, lbl) ->
+                                val active = fadeDurationMs == ms
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f).height(32.dp).clip(RoundedCornerShape(12.dp))
+                                        .background(if (active) palette.accentSoft else palette.surfaceElevated)
+                                        .border(0.6.dp, if (active) palette.accentBorder else palette.hairline, RoundedCornerShape(12.dp))
+                                        .clickable { runtime.setFadeDurationMs(ms) },
+                                    contentAlignment = Alignment.Center
+                                ) { Text(lbl, color = if (active) palette.accent else palette.textSecondary, fontSize = 12.sp) }
+                            }
+                        }
+                        Text("播放倍速：${ui.playbackSpeed}x", color = palette.textSecondary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
+                                val active = ui.playbackSpeed == sp
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f).height(30.dp).clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) palette.accentSoft else palette.surfaceElevated)
+                                        .border(0.6.dp, if (active) palette.accentBorder else palette.hairline, RoundedCornerShape(10.dp))
+                                        .clickable { runtime.player.setPlaybackSpeed(sp) },
+                                    contentAlignment = Alignment.Center
+                                ) { Text("${sp}x", color = if (active) palette.accent else palette.textSecondary, fontSize = 11.sp) }
+                            }
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("歌词字号缩放：${(lyricFontScale * 100).roundToInt()}%", color = palette.textPrimary, fontSize = 13.sp)
+                        Slider(
+                            value = lyricFontScale,
+                            valueRange = 0.75f..1.45f,
+                            onValueChange = { runtime.setLyricFontScale(it) },
+                            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text("偏移：${String.format("%.1f", ui.lyricOffsetMs / 1000f)}s", color = palette.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).align(Alignment.CenterVertically))
+                            Text("-0.1s", color = palette.accent, fontSize = 12.sp, modifier = Modifier.clickable { runtime.player.adjustLyricOffset(-100L) }.padding(6.dp))
+                            Text("归零", color = palette.textPrimary, fontSize = 12.sp, modifier = Modifier.clickable { runtime.player.resetLyricOffset() }.padding(6.dp))
+                            Text("+0.1s", color = palette.accent, fontSize = 12.sp, modifier = Modifier.clickable { runtime.player.adjustLyricOffset(100L) }.padding(6.dp))
+                        }
+                        ModalSwitch("显示译文歌词", showTranslation) { showTranslation = it }
+                        ModalSwitch("显示罗马音", showRomanization) { showRomanization = it }
+                    }
+                }
+            }
+        }
+
+        if (showCommentsModal) {
+            CenteredModalContainer(title = "歌曲评论", onDismiss = { showCommentsModal = false }) {
+                if (commentsLoading) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = palette.accent)
+                    }
+                } else if (hotComments.isEmpty() && latestComments.isEmpty()) {
+                    Text("当前平台暂无评论或不支持评论接口", color = palette.textMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (hotComments.isNotEmpty()) {
+                            item { Text("精彩评论", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            items(hotComments, key = { "hot:${it.id}" }) { c -> CommentItemRow(c) }
+                        }
+                        if (latestComments.isNotEmpty()) {
+                            item { Text("最新评论", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            items(latestComments, key = { "new:${it.id}" }) { c -> CommentItemRow(c) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showSimilarModal) {
+            CenteredModalContainer(
+                title = "相似歌曲推荐",
+                onDismiss = { showSimilarModal = false },
+                trailing = {
+                    if (similarSongs.isNotEmpty()) {
+                        Text(
+                            "全部加入队列",
+                            color = palette.accent,
+                            fontSize = 12.sp,
+                            modifier = Modifier.clickable {
+                                similarSongs.forEach { runtime.player.appendToQueue(it) }
+                                runtime.showToast("已将 ${similarSongs.size} 首相似歌曲加入队列")
+                                showSimilarModal = false
+                            }.padding(4.dp)
+                        )
+                    }
+                }
+            ) {
+                if (similarLoading) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = palette.accent)
+                    }
+                } else if (similarSongs.isEmpty()) {
+                    Text("暂无相似歌曲推荐", color = palette.textMuted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(similarSongs) { idx, s ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.surfaceElevated)
+                                    .clickable {
+                                        runtime.player.playQueue(similarSongs, idx)
+                                        showSimilarModal = false
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CodaAsyncCover(s.coverUrl, cornerRadius = 8.dp, modifier = Modifier.size(40.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(s.title, color = palette.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${s.artistText} · ${platformDisplayLabel(s.provider)}", color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showArtistPicker && song != null) {
+            CenteredModalContainer(title = "选择要查看的歌手", onDismiss = { showArtistPicker = false }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    song.artists.forEach { credit ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.surfaceElevated)
+                                .clickable {
+                                    showArtistPicker = false
+                                    onOpenArtist(DetailRouteTarget.ArtistTarget(Artist(credit.id ?: "", song.provider, credit.name, coverUrl = credit.coverUrl)))
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Text(credit.name, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+
         if (showSourceSwitcher && song != null) {
             val platforms = runtime.pluginManager.getEnabledPlatforms()
             val lxList = runtime.pluginManager.getLxRuntimes()
-            CenteredModalContainer(title = "切换播放音源", onDismiss = { showSourceSwitcher = false }) {
+            CenteredModalContainer(
+                title = "智能换源",
+                onDismiss = { showSourceSwitcher = false },
+                trailing = {
+                    Text(
+                        if (crossMatchLoading) "匹配中…" else "跨平台搜同曲",
+                        color = palette.accent,
+                        fontSize = 12.sp,
+                        modifier = Modifier.clickable(enabled = !crossMatchLoading) {
+                            crossMatchLoading = true
+                            scope.launch {
+                                crossMatches = runtime.pluginManager.searchCrossPlatformCandidates(song)
+                                crossMatchLoading = false
+                            }
+                        }.padding(4.dp)
+                    )
+                }
+            ) {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (crossMatches.isNotEmpty()) {
+                        item { Text("精准匹配候选", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        items(crossMatches) { (srcId, cand) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.accentSoft)
+                                    .border(0.6.dp, palette.accentBorder, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        runtime.player.switchToSource(srcId, cand)
+                                        showSourceSwitcher = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${cand.title} · ${platformDisplayLabel(srcId)}", color = palette.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(cand.artistText, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text("切换", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    item { Text("直连平台 / 洛雪音源", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     itemsIndexed(platforms) { _, p ->
                         Row(
                             modifier = Modifier
@@ -744,7 +1013,7 @@ fun NowPlayingSheet(
                                     runtime.player.switchToSource(p.sourceId)
                                     showSourceSwitcher = false
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
                         ) {
                             Text("${p.displayName}（官方/插件）", color = palette.textPrimary, fontSize = 14.sp)
                         }
@@ -760,13 +1029,49 @@ fun NowPlayingSheet(
                                     runtime.player.switchToSource("lx:${lx.id}")
                                     showSourceSwitcher = false
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
                         ) {
                             Text("LX：${lx.metadata.name.ifBlank { lx.id }}", color = palette.textPrimary, fontSize = 14.sp)
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModalSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val palette = LocalCodaPalette.current
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = palette.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
+        )
+    }
+}
+
+@Composable
+private fun CommentItemRow(c: SongComment) {
+    val palette = LocalCodaPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surfaceElevated)
+            .padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        CodaAsyncCover(c.avatarUrl, isCircle = true, modifier = Modifier.size(34.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(c.author, color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (c.likedCount > 0) Text("♥ ${c.likedCount}", color = palette.textMuted, fontSize = 10.sp)
+            }
+            Text(c.content, color = palette.textPrimary, fontSize = 13.sp, lineHeight = 18.sp)
+            if (c.timeText.isNotBlank()) Text(c.timeText, color = palette.textMuted, fontSize = 10.sp)
         }
     }
 }
@@ -778,11 +1083,7 @@ private fun playModeIcon(mode: PlayMode) = when (mode) {
 }
 
 @Composable
-private fun GlassCircleBtn(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: Color,
-    onClick: () -> Unit
-) {
+private fun GlassCircleBtn(icon: ImageVector, tint: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(36.dp)
@@ -797,12 +1098,7 @@ private fun GlassCircleBtn(
 }
 
 @Composable
-private fun GlassPillBtn(
-    icon: androidx.compose.ui.graphics.vector.ImageVector?,
-    text: String,
-    active: Boolean = false,
-    onClick: () -> Unit
-) {
+private fun GlassPillBtn(icon: ImageVector?, text: String, active: Boolean = false, onClick: () -> Unit) {
     val palette = LocalCodaPalette.current
     Row(
         modifier = Modifier
@@ -821,13 +1117,7 @@ private fun GlassPillBtn(
 }
 
 @Composable
-private fun ArtworkBlock(
-    coverUrl: String?,
-    isPlaying: Boolean,
-    vinylMode: Boolean,
-    accent: Color,
-    size: androidx.compose.ui.unit.Dp
-) {
+private fun ArtworkBlock(coverUrl: String?, isPlaying: Boolean, vinylMode: Boolean, accent: Color, size: androidx.compose.ui.unit.Dp) {
     if (vinylMode) {
         VinylDiscView(coverUrl = coverUrl, isPlaying = isPlaying, discSize = size, accentColor = accent)
     } else if (!coverUrl.isNullOrBlank()) {
@@ -859,6 +1149,7 @@ private fun LyricPanel(
     livePosMs: Long,
     activeIndex: Int,
     wideMode: Boolean,
+    fontScale: Float,
     showTranslation: Boolean,
     showRomanization: Boolean,
     onToggleTranslation: () -> Unit,
@@ -892,7 +1183,6 @@ private fun LyricPanel(
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                     .drawWithContent {
                         drawContent()
-                        // 上下 14% 柔和渐隐遮罩（消除歌词顶底硬切，对齐鸿蒙与 NeriPlayer）
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0.0f to Color.Transparent,
@@ -913,8 +1203,9 @@ private fun LyricPanel(
                         dist == 2 -> 0.38f
                         else -> 0.24f
                     }
+                    val baseSize = if (active) (if (wideMode) 27f else 24f) else (if (wideMode) 19f else 17f)
                     val fontSize by animateFloatAsState(
-                        targetValue = if (active) (if (wideMode) 28f else 25f) else (if (wideMode) 20f else 18f),
+                        targetValue = baseSize * fontScale,
                         animationSpec = tween(220),
                         label = "lyricSize"
                     )
@@ -962,7 +1253,7 @@ private fun LyricPanel(
                             Text(
                                 text = line.translation,
                                 color = Color.White.copy(alpha = if (active) 0.78f else dimAlpha * 0.65f),
-                                fontSize = if (active) 14.sp else 12.sp,
+                                fontSize = (if (active) 14f else 12f).times(fontScale).sp,
                                 textAlign = if (wideMode) TextAlign.Start else TextAlign.Center,
                                 modifier = Modifier.padding(top = 4.dp)
                             )
@@ -971,7 +1262,7 @@ private fun LyricPanel(
                             Text(
                                 text = line.romanization,
                                 color = Color.White.copy(alpha = if (active) 0.60f else dimAlpha * 0.45f),
-                                fontSize = 11.sp,
+                                fontSize = (11f * fontScale).sp,
                                 textAlign = if (wideMode) TextAlign.Start else TextAlign.Center,
                                 modifier = Modifier.padding(top = 2.dp)
                             )
@@ -980,7 +1271,6 @@ private fun LyricPanel(
                 }
             }
 
-            // 悬浮歌词工具胶囊（1:1 对齐鸿蒙截图 9：`[-0.1  0.0s  +0.1]  [译]  [音]`）
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

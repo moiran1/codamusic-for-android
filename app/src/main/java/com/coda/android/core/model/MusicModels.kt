@@ -260,6 +260,38 @@ data class PlayStatEntry(
     val listenMs: Long = 0L
 )
 
+@Serializable
+data class SongComment(
+    val id: String,
+    val author: String = "用户",
+    val avatarUrl: String? = null,
+    val content: String = "",
+    val likedCount: Int = 0,
+    val timeText: String = ""
+)
+
+@Serializable
+data class DownloadedTrackRecord(
+    val song: Song,
+    val filePath: String,
+    val sizeBytes: Long = 0L,
+    val quality: String = "",
+    val downloadedAt: Long = 0L
+)
+
+@Serializable
+data class BackupPayload(
+    val version: Int = 1,
+    val exportedAt: Long = 0L,
+    val likedSongs: List<Song> = emptyList(),
+    val localPlaylists: List<LocalPlaylist> = emptyList(),
+    val playStats: List<PlayStatEntry> = emptyList(),
+    val dislikedKeys: List<String> = emptyList(),
+    val pluginSources: List<String> = emptyList(),
+    val priorityOrder: List<String> = emptyList(),
+    val navTabOrder: List<NavTabId> = NavTabId.DEFAULT_ORDER
+)
+
 sealed class DetailRouteTarget(
     open val provider: String,
     open val title: String,

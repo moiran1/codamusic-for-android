@@ -46,10 +46,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.coda.android.AppRuntime
+import com.coda.android.core.model.Album
+import com.coda.android.core.model.Artist
 import com.coda.android.core.model.DetailRouteTarget
 import com.coda.android.core.model.Playlist
 import com.coda.android.core.model.Song
@@ -80,15 +83,21 @@ fun HomeScreen(
     val platforms = remember(pluginVersion) { runtime.pluginManager.getEnabledPlatforms().filter { it.canHome() } }
 
     var selectedPartition by remember(platforms) {
+        val saved = runtime.prefs.savedHomePartition
+        val validIds = platforms.map { it.sourceId } + if (platforms.size > 1) listOf(HOME_TAB_ALL) else emptyList()
         mutableStateOf(
             when {
                 platforms.isEmpty() -> ""
+                saved.isNotEmpty() && saved in validIds -> saved
                 platforms.size > 1 -> HOME_TAB_ALL
                 else -> platforms.first().sourceId
             }
         )
     }
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var charts by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var albums by remember { mutableStateOf<List<Album>>(emptyList()) }
+    var artists by remember { mutableStateOf<List<Artist>>(emptyList()) }
     var songs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
 
@@ -97,23 +106,56 @@ fun HomeScreen(
         loading = true
         scope.launch {
             if (partitionId == HOME_TAB_ALL) {
-                val results = platforms.map { p ->
-                    async { runCatching { p.getHomeFeed() }.getOrNull() }
-                }.awaitAll().filterNotNull()
-                playlists = roundRobinPlaylists(results.map { it.playlists })
-                songs = roundRobinSongs(results.map { it.songs })
+                val feeds = platforms.map { p -> async { runCatching { p.getHomeFeed() }.getOrNull() } }.awaitAll().filterNotNull()
+                val chs = platforms.map { p -> async { runCatching { p.getToplists() }.getOrDefault(emptyList()) } }.awaitAll()
+                val als = platforms.map { p -> async { runCatching { p.getNewAlbums(10) }.getOrDefault(emptyList()) } }.awaitAll()
+                val ars = platforms.map { p -> async { runCatching { p.getTopArtists(10) }.getOrDefault(emptyList()) } }.awaitAll()
+                playlists = roundRobinPlaylists(feeds.map { it.playlists })
+                songs = roundRobinSongs(feeds.map { it.songs })
+                charts = roundRobinPlaylists(chs)
+                albums = roundRobinAlbums(als)
+                artists = roundRobinArtists(ars)
             } else {
                 val p = runtime.pluginManager.getPlatform(partitionId)
                 if (p != null) {
-                    runCatching { p.getHomeFeed() }
-                        .onSuccess { feed ->
-                            playlists = feed.playlists
-                            songs = feed.songs
-                        }
-                        .onFailure { runtime.showToast("加载发现页失败：${it.message}") }
+                    val feedDef = async { runCatching { p.getHomeFeed() }.getOrNull() }
+                    val chDef = async { runCatching { p.getToplists() }.getOrDefault(emptyList()) }
+                    val alDef = async { runCatching { p.getNewAlbums(12) }.getOrDefault(emptyList()) }
+                    val arDef = async { runCatching { p.getTopArtists(12) }.getOrDefault(emptyList()) }
+                    val feed = feedDef.await()
+                    if (feed != null) {
+                        playlists = feed.playlists
+                        songs = feed.songs
+                    }
+                    charts = chDef.await()
+                    albums = alDef.await()
+                    artists = arDef.await()
                 }
             }
             loading = false
+        }
+    }
+
+    fun selectPartition(id: String) {
+        selectedPartition = id
+        runtime.prefs.savedHomePartition = id
+    }
+
+    fun startPersonalFm() {
+        scope.launch {
+            val target = if (selectedPartition == HOME_TAB_ALL) platforms.firstOrNull() else runtime.pluginManager.getPlatform(selectedPartition)
+            val fmSongs = if (target != null) runCatching { target.getPersonalFm() }.getOrDefault(emptyList()) else emptyList()
+            if (fmSongs.isNotEmpty()) {
+                runtime.player.playQueue(fmSongs, 0) {
+                    runCatching { target?.getPersonalFm() }.getOrDefault(emptyList())
+                }
+                runtime.showToast("已开启私人漫游 FM")
+            } else if (songs.isNotEmpty()) {
+                runtime.player.playQueue(songs.shuffled(), 0)
+                runtime.showToast("已开启随心漫游")
+            } else {
+                runtime.showToast("当前分区暂无可漫游歌曲")
+            }
         }
     }
 
@@ -127,11 +169,8 @@ fun HomeScreen(
             .background(palette.canvasBg)
             .statusBarsPadding()
     ) {
-        // 顶栏（对齐鸿蒙 HomeTab）
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("首页", color = palette.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -161,21 +200,11 @@ fun HomeScreen(
                     modifier = Modifier.padding(28.dp)
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(palette.accentSoft)
-                            .border(0.8.dp, palette.accentBorder, RoundedCornerShape(22.dp)),
+                        modifier = Modifier.size(72.dp).clip(RoundedCornerShape(22.dp)).background(palette.accentSoft).border(0.8.dp, palette.accentBorder, RoundedCornerShape(22.dp)),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.MusicNote, null, tint = palette.accent, modifier = Modifier.size(34.dp))
-                    }
+                    ) { Icon(Icons.Rounded.MusicNote, null, tint = palette.accent, modifier = Modifier.size(34.dp)) }
                     Text("尚未激活可用音乐平台", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "请前往「设置 → 插件与自定义音源」导入 .codaplugin 插件或洛雪音源脚本",
-                        color = palette.textSecondary,
-                        fontSize = 13.sp
-                    )
+                    Text("请前往「设置 → 插件与自定义音源」导入 .codaplugin 插件或洛雪音源脚本", color = palette.textSecondary, fontSize = 13.sp)
                     Button(
                         onClick = onGoSettings,
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
@@ -185,26 +214,19 @@ fun HomeScreen(
                 }
             }
         } else {
-            // 平台分区胶囊栏（最右侧「全部聚合」Round-Robin 混排）
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 12.dp)
             ) {
                 items(platforms, key = { it.sourceId }) { p ->
-                    PartitionChip(
-                        label = p.displayName.ifBlank { platformDisplayLabel(p.sourceId) },
-                        selected = selectedPartition == p.sourceId,
-                        onClick = { selectedPartition = p.sourceId }
-                    )
+                    PartitionChip(p.displayName.ifBlank { platformDisplayLabel(p.sourceId) }, selectedPartition == p.sourceId) {
+                        selectPartition(p.sourceId)
+                    }
                 }
                 if (platforms.size > 1) {
                     item(key = HOME_TAB_ALL) {
-                        PartitionChip(
-                            label = "全部聚合",
-                            selected = selectedPartition == HOME_TAB_ALL,
-                            onClick = { selectedPartition = HOME_TAB_ALL }
-                        )
+                        PartitionChip("全部聚合", selectedPartition == HOME_TAB_ALL) { selectPartition(HOME_TAB_ALL) }
                     }
                 }
             }
@@ -217,9 +239,8 @@ fun HomeScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = (bottomInsetDp + 120).dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 鸿蒙标志性双列快捷操作按钮（「私人漫游」+「播放精选」）
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
@@ -227,36 +248,24 @@ fun HomeScreen(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(42.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(palette.accent)
-                                    .clickable {
-                                        if (songs.isNotEmpty()) {
-                                            val shuffled = songs.shuffled()
-                                            runtime.player.playQueue(shuffled, 0)
-                                        } else {
-                                            runtime.showToast("当前分区暂无可漫游歌曲")
-                                        }
-                                    },
+                                    .weight(1f).height(42.dp).clip(RoundedCornerShape(14.dp)).background(palette.accent)
+                                    .clickable { startPersonalFm() },
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, null, tint = palette.accentTextOn, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    if (selectedPartition == HOME_TAB_ALL) "私人漫游 FM" else "随心漫游",
+                                    if (selectedPartition == HOME_TAB_ALL) "私人漫游 FM" else "${platformDisplayLabel(selectedPartition)} FM",
                                     color = palette.accentTextOn,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
                                 )
                             }
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(42.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(palette.surfaceElevated)
+                                    .weight(1f).height(42.dp).clip(RoundedCornerShape(14.dp)).background(palette.surfaceElevated)
                                     .border(0.6.dp, palette.hairlineStrong, RoundedCornerShape(14.dp))
                                     .clickable {
                                         if (songs.isNotEmpty()) runtime.player.playQueue(songs, 0)
@@ -267,30 +276,67 @@ fun HomeScreen(
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("播放精选", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("播放日推", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
 
                     if (playlists.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("推荐歌单", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                    Spacer(Modifier.weight(1f))
-                                    Text("${playlists.size} 个", color = palette.textMuted, fontSize = 11.sp)
+                            HorizontalShelfHeader("推荐歌单", "${playlists.size} 个")
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(playlists, key = { "pl:${it.provider}:${it.id}" }) { pl ->
+                                    HomePlaylistCard(pl) { onOpenDetail(DetailRouteTarget.PlaylistTarget(pl)) }
                                 }
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 18.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(playlists, key = { "${it.provider}:${it.id}" }) { pl ->
-                                        HomePlaylistCard(pl) {
-                                            onOpenDetail(DetailRouteTarget.PlaylistTarget(pl))
-                                        }
+                            }
+                        }
+                    }
+
+                    if (charts.isNotEmpty()) {
+                        item {
+                            HorizontalShelfHeader("排行榜", "${charts.size} 个")
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(charts, key = { "ch:${it.provider}:${it.id}" }) { pl ->
+                                    HomePlaylistCard(pl) { onOpenDetail(DetailRouteTarget.PlaylistTarget(pl)) }
+                                }
+                            }
+                        }
+                    }
+
+                    if (albums.isNotEmpty()) {
+                        item {
+                            HorizontalShelfHeader("新碟上架", "${albums.size} 张")
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(albums, key = { "al:${it.provider}:${it.id}" }) { al ->
+                                    Column(
+                                        modifier = Modifier.width(128.dp).clickable { onOpenDetail(DetailRouteTarget.AlbumTarget(al)) },
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        CodaAsyncCover(al.coverUrl, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                                        Text(al.title, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(al.artists.joinToString(" / ") { it.name }.ifBlank { "新碟" }, color = palette.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (artists.isNotEmpty()) {
+                        item {
+                            HorizontalShelfHeader("热门歌手", "${artists.size} 位")
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(artists, key = { "ar:${it.provider}:${it.id}" }) { ar ->
+                                    Column(
+                                        modifier = Modifier.width(78.dp).clickable { onOpenDetail(DetailRouteTarget.ArtistTarget(ar)) },
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        CodaAsyncCover(ar.coverUrl, isCircle = true, modifier = Modifier.size(68.dp))
+                                        Text(ar.name, color = palette.textPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                                     }
                                 }
                             }
@@ -298,16 +344,7 @@ fun HomeScreen(
                     }
 
                     if (songs.isNotEmpty()) {
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("精选单曲", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.weight(1f))
-                                Text("共 ${songs.size} 首", color = palette.textMuted, fontSize = 11.sp)
-                            }
-                        }
+                        item { HorizontalShelfHeader("精选单曲", "共 ${songs.size} 首") }
                         itemsIndexed(songs, key = { i, s -> "${s.stableKey}:$i" }) { idx, song ->
                             CodaSongRow(
                                 song = song,
@@ -323,6 +360,16 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HorizontalShelfHeader(title: String, trailing: String) {
+    val palette = LocalCodaPalette.current
+    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.weight(1f))
+        Text(trailing, color = palette.textMuted, fontSize = 11.sp)
     }
 }
 
@@ -346,46 +393,20 @@ private fun PartitionChip(label: String, selected: Boolean, onClick: () -> Unit)
 @Composable
 private fun HomePlaylistCard(playlist: Playlist, onClick: () -> Unit) {
     val palette = LocalCodaPalette.current
-    Column(
-        modifier = Modifier
-            .width(136.dp)
-            .clickable { onClick() },
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
+    Column(modifier = Modifier.width(136.dp).clickable { onClick() }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
-            CodaAsyncCover(
-                url = playlist.coverUrl,
-                cornerRadius = 14.dp,
-                modifier = Modifier.fillMaxSize()
-            )
+            CodaAsyncCover(playlist.coverUrl, cornerRadius = 14.dp, modifier = Modifier.fillMaxSize())
             if (playlist.provider.isNotBlank()) {
-                PlatformTag(
-                    provider = playlist.provider,
-                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
-                )
+                PlatformTag(playlist.provider, modifier = Modifier.align(Alignment.TopStart).padding(6.dp))
             }
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(7.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xA6000000))
-                    .border(0.6.dp, Color(0x38FFFFFF), CircleShape),
+                    .align(Alignment.BottomEnd).padding(7.dp).size(28.dp).clip(CircleShape)
+                    .background(Color(0xA6000000)).border(0.6.dp, Color(0x38FFFFFF), CircleShape),
                 contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
-            }
+            ) { Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp)) }
         }
-        Text(
-            text = playlist.title,
-            color = palette.textPrimary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            lineHeight = 17.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+        Text(playlist.title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -395,10 +416,31 @@ private fun roundRobinPlaylists(buckets: List<List<Playlist>>): List<Playlist> {
     val seen = mutableSetOf<String>()
     for (i in 0 until maxLen) {
         for (b in buckets) {
-            if (i < b.size) {
-                val p = b[i]
-                if (seen.add("${p.provider}:${p.id}")) out.add(p)
-            }
+            if (i < b.size && seen.add("${b[i].provider}:${b[i].id}")) out.add(b[i])
+        }
+    }
+    return out
+}
+
+private fun roundRobinAlbums(buckets: List<List<Album>>): List<Album> {
+    val maxLen = buckets.maxOfOrNull { it.size } ?: 0
+    val out = mutableListOf<Album>()
+    val seen = mutableSetOf<String>()
+    for (i in 0 until maxLen) {
+        for (b in buckets) {
+            if (i < b.size && seen.add("${b[i].provider}:${b[i].id}")) out.add(b[i])
+        }
+    }
+    return out
+}
+
+private fun roundRobinArtists(buckets: List<List<Artist>>): List<Artist> {
+    val maxLen = buckets.maxOfOrNull { it.size } ?: 0
+    val out = mutableListOf<Artist>()
+    val seen = mutableSetOf<String>()
+    for (i in 0 until maxLen) {
+        for (b in buckets) {
+            if (i < b.size && seen.add("${b[i].provider}:${b[i].id}")) out.add(b[i])
         }
     }
     return out
@@ -410,10 +452,7 @@ private fun roundRobinSongs(buckets: List<List<Song>>): List<Song> {
     val seen = mutableSetOf<String>()
     for (i in 0 until maxLen) {
         for (b in buckets) {
-            if (i < b.size) {
-                val s = b[i]
-                if (seen.add(s.stableKey)) out.add(s)
-            }
+            if (i < b.size && seen.add(b[i].stableKey)) out.add(b[i])
         }
     }
     return out

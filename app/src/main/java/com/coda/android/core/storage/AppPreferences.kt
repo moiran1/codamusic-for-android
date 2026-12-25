@@ -4,6 +4,7 @@ import android.content.Context
 import com.coda.android.core.model.AccountRecord
 import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.AudioQuality
+import com.coda.android.core.model.DownloadedTrackRecord
 import com.coda.android.core.model.InstalledPluginRecord
 import com.coda.android.core.model.LocalPlaylist
 import com.coda.android.core.model.LxScriptRecord
@@ -17,7 +18,7 @@ import kotlinx.serialization.json.Json
 
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("coda_android_prefs", Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     var themeId: AppThemeId
         get() = AppThemeId.fromRaw(prefs.getString("theme_id", "CORAL"))
@@ -34,6 +35,34 @@ class AppPreferences(context: Context) {
     var vinylModeEnabled: Boolean
         get() = prefs.getBoolean("vinyl_mode_enabled", true)
         set(value) = prefs.edit().putBoolean("vinyl_mode_enabled", value).apply()
+
+    var visualizerEnabled: Boolean
+        get() = prefs.getBoolean("visualizer_enabled", true)
+        set(value) = prefs.edit().putBoolean("visualizer_enabled", value).apply()
+
+    var fadeDurationMs: Long
+        get() = prefs.getLong("fade_duration_ms", 2000L)
+        set(value) = prefs.edit().putLong("fade_duration_ms", value.coerceIn(0L, 6000L)).apply()
+
+    var lyricFontScale: Float
+        get() = prefs.getFloat("lyric_font_scale", 1.0f).coerceIn(0.75f, 1.45f)
+        set(value) = prefs.edit().putFloat("lyric_font_scale", value.coerceIn(0.75f, 1.45f)).apply()
+
+    var tasteUseLiked: Boolean
+        get() = prefs.getBoolean("taste_use_liked", true)
+        set(value) = prefs.edit().putBoolean("taste_use_liked", value).apply()
+
+    var tasteUsePlaylists: Boolean
+        get() = prefs.getBoolean("taste_use_playlists", true)
+        set(value) = prefs.edit().putBoolean("taste_use_playlists", value).apply()
+
+    var tasteUseHistory: Boolean
+        get() = prefs.getBoolean("taste_use_history", true)
+        set(value) = prefs.edit().putBoolean("taste_use_history", value).apply()
+
+    var savedHomePartition: String
+        get() = prefs.getString("saved_home_partition", "") ?: ""
+        set(value) = prefs.edit().putString("saved_home_partition", value).apply()
 
     var desiredQuality: AudioQuality
         get() = AudioQuality.fromApi(prefs.getString("desired_quality", "lossless"))
@@ -83,6 +112,10 @@ class AppPreferences(context: Context) {
     var localPlaylists: List<LocalPlaylist>
         get() = readJson("local_playlists", emptyList())
         set(value) = writeJson("local_playlists", value)
+
+    var downloadedTracks: List<DownloadedTrackRecord>
+        get() = readJson("downloaded_tracks", emptyList())
+        set(value) = writeJson("downloaded_tracks", value)
 
     var playHistory: List<PlayHistoryEntry>
         get() = readJson("play_history", emptyList())

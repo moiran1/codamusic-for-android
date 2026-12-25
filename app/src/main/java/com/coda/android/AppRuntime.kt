@@ -9,8 +9,14 @@ import com.coda.android.core.plugins.IncomingImportKind
 import com.coda.android.core.plugins.classifyIncomingImport
 import com.coda.android.core.plugins.extractUrlsFromMultilineText
 import kotlinx.coroutines.withContext
+import com.coda.android.core.crypto.HostCrypto
+import com.coda.android.core.decryption.AudioContainer
+import com.coda.android.core.decryption.ContentDecryption
+import com.coda.android.core.model.AccountRecord
 import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.AudioQuality
+import com.coda.android.core.model.BackupPayload
+import com.coda.android.core.model.DownloadedTrackRecord
 import com.coda.android.core.model.LocalPlaylist
 import com.coda.android.core.model.NavLayoutMode
 import com.coda.android.core.model.NavTabId
@@ -18,7 +24,10 @@ import com.coda.android.core.model.PlayHistoryEntry
 import com.coda.android.core.model.PlayStatEntry
 import com.coda.android.core.model.Song
 import com.coda.android.core.model.WebSessionRequest
+import com.coda.android.core.net.NetRequest
 import com.coda.android.core.net.OkHttpNetProvider
+import kotlinx.serialization.encodeToString
+import java.io.File
 import com.coda.android.core.player.AudioCacheManager
 import com.coda.android.core.player.PlayerController
 import com.coda.android.core.plugins.PluginManager
@@ -75,6 +84,35 @@ class AppRuntime(context: Context) {
     private val _vinylModeEnabled = MutableStateFlow(prefs.vinylModeEnabled)
     val vinylModeEnabled: StateFlow<Boolean> = _vinylModeEnabled.asStateFlow()
 
+    private val _visualizerEnabled = MutableStateFlow(prefs.visualizerEnabled)
+    val visualizerEnabled: StateFlow<Boolean> = _visualizerEnabled.asStateFlow()
+
+    private val _fadeDurationMs = MutableStateFlow(prefs.fadeDurationMs)
+    val fadeDurationMs: StateFlow<Long> = _fadeDurationMs.asStateFlow()
+
+    private val _lyricFontScale = MutableStateFlow(prefs.lyricFontScale)
+    val lyricFontScale: StateFlow<Float> = _lyricFontScale.asStateFlow()
+
+    private val _tasteUseLiked = MutableStateFlow(prefs.tasteUseLiked)
+    val tasteUseLiked: StateFlow<Boolean> = _tasteUseLiked.asStateFlow()
+
+    private val _tasteUsePlaylists = MutableStateFlow(prefs.tasteUsePlaylists)
+    val tasteUsePlaylists: StateFlow<Boolean> = _tasteUsePlaylists.asStateFlow()
+
+    private val _tasteUseHistory = MutableStateFlow(prefs.tasteUseHistory)
+    val tasteUseHistory: StateFlow<Boolean> = _tasteUseHistory.asStateFlow()
+
+    private val _accounts = MutableStateFlow(prefs.accounts)
+    val accounts: StateFlow<List<AccountRecord>> = _accounts.asStateFlow()
+
+    private val _priorityOrder = MutableStateFlow(prefs.priorityOrder)
+    val priorityOrder: StateFlow<List<String>> = _priorityOrder.asStateFlow()
+
+    private val _downloadedTracks = MutableStateFlow(prefs.downloadedTracks)
+    val downloadedTracks: StateFlow<List<DownloadedTrackRecord>> = _downloadedTracks.asStateFlow()
+
+    private val downloadsDir = File(appContext.filesDir, "downloads").apply { mkdirs() }
+
     private val _likedSongs = MutableStateFlow(prefs.likedSongs)
     val likedSongs: StateFlow<List<Song>> = _likedSongs.asStateFlow()
 
@@ -111,10 +149,12 @@ class AppRuntime(context: Context) {
         context = appContext,
         pluginManager = pluginManager,
         cacheManager = cacheManager,
+        resolveLocalDownload = { key -> resolveDownloadedFile(key) },
         onTrackStarted = { song -> recordTrackStarted(song) },
         onTrackPlayedMs = { song, ms -> recordListenMs(song, ms) }
     ).apply {
         setQuality(prefs.desiredQuality)
+        setFadeDurationMs(prefs.fadeDurationMs)
     }
 
     init {
@@ -165,6 +205,178 @@ class AppRuntime(context: Context) {
     fun setVinylModeEnabled(enabled: Boolean) {
         prefs.vinylModeEnabled = enabled
         _vinylModeEnabled.value = enabled
+    }
+
+    fun setVisualizerEnabled(enabled: Boolean) {
+        prefs.visualizerEnabled = enabled
+        _visualizerEnabled.value = enabled
+    }
+
+    fun setFadeDurationMs(ms: Long) {
+        val safe = ms.coerceIn(0L, 6000L)
+        prefs.fadeDurationMs = safe
+        _fadeDurationMs.value = safe
+        player.setFadeDurationMs(safe)
+    }
+
+    fun setLyricFontScale(scale: Float) {
+        val safe = scale.coerceIn(0.75f, 1.45f)
+        prefs.lyricFontScale = safe
+        _lyricFontScale.value = safe
+    }
+
+    fun setTasteUseLiked(enabled: Boolean) {
+        prefs.tasteUseLiked = enabled
+        _tasteUseLiked.value = enabled
+    }
+
+    fun setTasteUsePlaylists(enabled: Boolean) {
+        prefs.tasteUsePlaylists = enabled
+        _tasteUsePlaylists.value = enabled
+    }
+
+    fun setTasteUseHistory(enabled: Boolean) {
+        prefs.tasteUseHistory = enabled
+        _tasteUseHistory.value = enabled
+    }
+
+    fun movePriority(sourceId: String, delta: Int) {
+        val enabledIds = pluginManager.getEnabledPlatforms().map { it.sourceId }
+        val merged = (prefs.priorityOrder.filter { it in enabledIds } + enabledIds.filter { it !in prefs.priorityOrder }).toMutableList()
+        val idx = merged.indexOf(sourceId)
+        val target = idx + delta
+        if (idx !in merged.indices || target !in merged.indices) return
+        val tmp = merged[idx]
+        merged[idx] = merged[target]
+        merged[target] = tmp
+        prefs.priorityOrder = merged
+        _priorityOrder.value = merged
+    }
+
+    fun resolveDownloadedFile(stableKey: String): File? {
+        val rec = _downloadedTracks.value.firstOrNull { it.song.stableKey == stableKey } ?: return null
+        val f = File(rec.filePath)
+        return if (f.exists() && f.length() > 0L) f else null
+    }
+
+    fun isDownloaded(stableKey: String): Boolean = resolveDownloadedFile(stableKey) != null
+
+    fun downloadSong(song: Song) {
+        if (isDownloaded(song.stableKey)) {
+            showToast("已离线下载：${song.title}")
+            return
+        }
+        scope.launch {
+            showToast("开始下载：${song.title}")
+            runCatching {
+                val quality = player.uiState.value.desiredQuality
+                val resolved = pluginManager.resolveAudio(song, quality, emptySet())
+                val record = withContext(Dispatchers.IO) {
+                    val scheme = ContentDecryption.schemeOfUrl(resolved.url)
+                    val key = ContentDecryption.extractAudioKey(resolved.url)
+                    val remoteUrl = ContentDecryption.stripFragmentUrl(resolved.url)
+                    val res = netProvider.fetch(NetRequest(url = remoteUrl, headers = resolved.headers, timeoutMs = 60_000L))
+                    if (res.status !in 200..299) throw IllegalStateException("下载失败：HTTP ${res.status}")
+                    val rawBytes = if (res.bodyBase64.isNotEmpty()) HostCrypto.decodeBase64(res.bodyBase64)
+                    else (res.bodyText ?: "").toByteArray(Charsets.ISO_8859_1)
+                    val plain = if (scheme != null && !key.isNullOrEmpty()) {
+                        ContentDecryption.decryptAudio(rawBytes, scheme, key)
+                    } else {
+                        rawBytes
+                    }
+                    val ext = AudioContainer.sniff(plain) ?: "mp3"
+                    val hash = HostCrypto.encodeHex(HostCrypto.hash("md5", song.stableKey.toByteArray(Charsets.UTF_8))).take(16)
+                    val target = File(downloadsDir, "$hash.$ext")
+                    target.writeBytes(plain)
+                    DownloadedTrackRecord(
+                        song = song,
+                        filePath = target.absolutePath,
+                        sizeBytes = target.length(),
+                        quality = resolved.quality.ifBlank { quality.apiValue },
+                        downloadedAt = System.currentTimeMillis()
+                    )
+                }
+                val next = listOf(record) + _downloadedTracks.value.filterNot { it.song.stableKey == song.stableKey }
+                prefs.downloadedTracks = next
+                _downloadedTracks.value = next
+                showToast("下载完成：${song.title}")
+            }.onFailure { e ->
+                pluginManager.log("download", "error", "下载失败 (${song.title})：${e.message}")
+                showToast("下载失败：${e.message}")
+            }
+        }
+    }
+
+    fun deleteDownloadedTrack(stableKey: String) {
+        val old = _downloadedTracks.value.firstOrNull { it.song.stableKey == stableKey }
+        if (old != null) runCatching { File(old.filePath).delete() }
+        val next = _downloadedTracks.value.filterNot { it.song.stableKey == stableKey }
+        prefs.downloadedTracks = next
+        _downloadedTracks.value = next
+        showToast("已删除离线文件")
+    }
+
+    fun loginPlatform(sourceId: String) {
+        val p = pluginManager.getPlatform(sourceId) ?: return
+        scope.launch {
+            runCatching {
+                val acc = p.startWebLogin()
+                if (acc != null) {
+                    val next = listOf(acc) + _accounts.value.filterNot { it.provider == sourceId }
+                    prefs.accounts = next
+                    _accounts.value = next
+                    showToast("已登录：${acc.nickname}")
+                } else {
+                    showToast("该平台暂不支持内置登录")
+                }
+            }.onFailure { e ->
+                showToast("登录失败：${e.message}")
+            }
+        }
+    }
+
+    fun logoutPlatform(sourceId: String) {
+        val next = _accounts.value.filterNot { it.provider == sourceId }
+        prefs.accounts = next
+        _accounts.value = next
+        showToast("已退出该平台账号")
+    }
+
+    fun exportBackupJson(): String {
+        val payload = BackupPayload(
+            version = 1,
+            exportedAt = System.currentTimeMillis(),
+            likedSongs = _likedSongs.value,
+            localPlaylists = _localPlaylists.value,
+            playStats = _playStats.value,
+            dislikedKeys = _dislikedKeys.value.toList(),
+            pluginSources = _pluginSources.value,
+            priorityOrder = _priorityOrder.value,
+            navTabOrder = _navTabOrder.value
+        )
+        return prefs.json.encodeToString(payload)
+    }
+
+    fun importBackupJson(raw: String): String {
+        val payload = prefs.json.decodeFromString<BackupPayload>(raw.trim().removePrefix("\uFEFF"))
+        prefs.likedSongs = payload.likedSongs
+        _likedSongs.value = payload.likedSongs
+        prefs.localPlaylists = payload.localPlaylists
+        _localPlaylists.value = payload.localPlaylists
+        prefs.playStats = payload.playStats
+        _playStats.value = payload.playStats
+        val dislikedSet = payload.dislikedKeys.toSet()
+        prefs.dislikedKeys = dislikedSet
+        _dislikedKeys.value = dislikedSet
+        prefs.pluginSources = payload.pluginSources
+        _pluginSources.value = payload.pluginSources
+        prefs.priorityOrder = payload.priorityOrder
+        _priorityOrder.value = payload.priorityOrder
+        if (payload.navTabOrder.isNotEmpty()) {
+            prefs.navTabOrder = payload.navTabOrder
+            _navTabOrder.value = prefs.navTabOrder
+        }
+        return "已恢复：红心 ${payload.likedSongs.size} · 歌单 ${payload.localPlaylists.size} · 插件源 ${payload.pluginSources.size}"
     }
 
     fun setDesiredQuality(q: AudioQuality) {
