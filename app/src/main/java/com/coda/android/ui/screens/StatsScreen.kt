@@ -54,6 +54,10 @@ import com.coda.android.ui.components.CodaAsyncCover
 import com.coda.android.ui.components.platformBrandColor
 import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun StatsScreen(
@@ -78,17 +82,24 @@ fun StatsScreen(
 
     LaunchedEffect(activeView, accounts.size) {
         if (activeView == 0) return@LaunchedEffect
+        val loggedInIds = accounts.map { it.provider }.toSet()
+        if (loggedInIds.isEmpty()) {
+            platformRank = emptyList()
+            return@LaunchedEffect
+        }
         loadingPlatform = true
         val week = activeView == 1
-        val out = mutableListOf<PlatformPlayRankItem>()
-        for (p in runtime.pluginManager.getEnabledPlatforms()) {
-            val items = runCatching { p.getPlatformPlayRank(week) }.getOrNull().orEmpty()
-            if (items.isNotEmpty()) {
-                out.addAll(items)
-                break
-            }
+        val targets = runtime.pluginManager.getEnabledPlatforms().filter { it.sourceId in loggedInIds }
+        val results = coroutineScope {
+            targets.map { p ->
+                async {
+                    withTimeoutOrNull(4_500L) {
+                        runCatching { p.getPlatformPlayRank(week) }.getOrNull().orEmpty()
+                    }.orEmpty()
+                }
+            }.awaitAll()
         }
-        platformRank = out
+        platformRank = results.firstOrNull { it.isNotEmpty() }.orEmpty()
         loadingPlatform = false
     }
 

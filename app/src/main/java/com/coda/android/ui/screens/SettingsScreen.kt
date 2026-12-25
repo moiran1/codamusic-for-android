@@ -40,8 +40,6 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -75,8 +73,10 @@ import com.coda.android.core.storage.CrashReporter
 import com.coda.android.ui.components.CenteredModalContainer
 import com.coda.android.ui.components.CodaAsyncCover
 import com.coda.android.ui.components.CodaInputBox
+import com.coda.android.ui.components.CodaProgressSlider
 import com.coda.android.ui.components.DraggableOrderColumn
 import com.coda.android.ui.components.LogsModal
+import com.coda.android.ui.components.noRippleConsumeModifier
 import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
 import com.coda.android.ui.theme.paletteFor
@@ -324,7 +324,7 @@ fun SettingsScreen(
             enter = if (animEnabled) slideInHorizontally(tween(220)) { it } else slideInHorizontally(tween(0)) { 0 },
             exit = if (animEnabled) slideOutHorizontally(tween(200)) { it } else slideOutHorizontally(tween(0)) { 0 }
         ) {
-            Column(modifier = Modifier.fillMaxSize().background(palette.canvasBg).statusBarsPadding()) {
+            Column(modifier = Modifier.fillMaxSize().background(palette.canvasBg).then(noRippleConsumeModifier()).statusBarsPadding()) {
                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Row(modifier = Modifier.clickable { setMenu("root") }.padding(end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, null, tint = palette.accent)
@@ -416,11 +416,14 @@ fun SettingsScreen(
                                     SwitchRow("封面下方频谱波形", "播放页显示居中对称跳动频谱条", visualizerEnabled) { runtime.setVisualizerEnabled(it) }
                                     Spacer(Modifier.height(6.dp))
                                     Text("播放页歌词缩放：${(lyricFontScale * 100).roundToInt()}%", color = palette.textPrimary, fontSize = 13.sp)
-                                    Slider(
+                                    CodaProgressSlider(
                                         value = lyricFontScale,
                                         valueRange = 0.75f..1.45f,
+                                        accentColor = palette.accent,
                                         onValueChange = { runtime.setLyricFontScale(it) },
-                                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                                        onValueChangeFinished = {},
+                                        compact = true,
+                                        trackColor = palette.hairlineStrong
                                     )
                                 }
                             }

@@ -88,6 +88,14 @@ data class CachedForYouState(
     val loadedKey: String = ""
 )
 
+data class CachedLibraryPlatformData(
+    val playlists: List<Playlist> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val artists: List<Artist> = emptyList(),
+    val cloudSongs: List<Song> = emptyList(),
+    val loadedKey: String = ""
+)
+
 class AppRuntime(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -100,6 +108,7 @@ class AppRuntime(context: Context) {
     // 内存级一级页缓存：切换导航菜单零刷新、秒回原列表与滚动位置
     val homeFeedCache = mutableMapOf<String, CachedHomePartition>()
     var forYouCache = CachedForYouState()
+    var libraryCache = CachedLibraryPlatformData()
 
     private val _toastText = MutableStateFlow("")
     val toastText: StateFlow<String> = _toastText.asStateFlow()

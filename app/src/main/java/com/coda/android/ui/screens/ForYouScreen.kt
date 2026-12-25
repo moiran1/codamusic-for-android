@@ -63,7 +63,13 @@ import com.coda.android.ui.components.CodaSongRow
 import com.coda.android.ui.components.DislikedSongsModal
 import com.coda.android.ui.components.TasteSettingsModal
 import com.coda.android.ui.theme.LocalCodaPalette
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun ForYouScreen(
@@ -92,16 +98,19 @@ fun ForYouScreen(
 
     val loadedKey = remember(pluginVersion, tasteCfg) { "$pluginVersion:${tasteCfg.hashCode()}" }
 
-    suspend fun generateBatch(): Pair<List<CachedForYouSong>, List<CachedForYouPlaylist>> {
+    suspend fun generateBatch(
+        onPartial: ((List<CachedForYouSong>, List<CachedForYouPlaylist>) -> Unit)? = null
+    ): Pair<List<CachedForYouSong>, List<CachedForYouPlaylist>> = coroutineScope {
         val allSearchers = runtime.pluginManager.getEnabledPlatforms().filter { it.canSearch() }
         val recallSearchers = allSearchers.filter {
             isItemSelected(tasteCfg.recallPlatformMode, tasteCfg.selectedRecallPlatformIds, it.sourceId)
         }
-        if (recallSearchers.isEmpty()) return Pair(emptyList(), emptyList())
+        if (recallSearchers.isEmpty()) return@coroutineScope Pair(emptyList(), emptyList())
 
+        val loggedInIds = runtime.accounts.value.map { it.provider }.toSet()
         val seedPairs = mutableListOf<Pair<String, String>>()
-        val ownedKeys = mutableSetOf<String>()
-        val ownedSigs = mutableSetOf<String>()
+        val ownedKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val ownedSigs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
         fun addOwned(s: Song) {
             ownedKeys.add(s.stableKey)
@@ -127,35 +136,48 @@ fun ForYouScreen(
             }
         }
 
-        // 平台红心与歌单（仅在勾选了对应选项时拉取，保证本地模式零多余请求）
-        if (tasteCfg.includePlatformLiked || tasteCfg.dedupPlatformLiked) {
-            for (p in allSearchers) {
-                if (!p.hasMember("library@1", "getLikedSongs")) continue
-                val pLiked = runCatching { p.getLikedSongs() }.getOrNull().orEmpty()
-                if (tasteCfg.includePlatformLiked) {
-                    pLiked.mapNotNull { it.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
-                        .distinct().forEach { seedPairs.add(it to "平台红心") }
+        // 仅并发查询已登录平台的红心/歌单（4.5s 短超时），绝不扫未登录平台拖死推荐页
+        val authedSearchers = allSearchers.filter { it.sourceId in loggedInIds }
+        if ((tasteCfg.includePlatformLiked || tasteCfg.dedupPlatformLiked) && authedSearchers.isNotEmpty()) {
+            val likedBuckets = authedSearchers.filter { it.hasMember("library@1", "getLikedSongs") }.map { p ->
+                async {
+                    withTimeoutOrNull(4_500L) { runCatching { p.getLikedSongs() }.getOrNull().orEmpty() }.orEmpty()
                 }
-                if (tasteCfg.dedupPlatformLiked) pLiked.forEach(::addOwned)
+            }.awaitAll()
+            likedBuckets.flatten().forEach { s ->
+                if (tasteCfg.includePlatformLiked) {
+                    s.artistText.substringBefore(" /").takeIf(String::isNotBlank)?.let { seedPairs.add(it to "平台红心") }
+                }
+                if (tasteCfg.dedupPlatformLiked) addOwned(s)
             }
         }
 
-        if (tasteCfg.platformPlaylistSeedMode != "none" || tasteCfg.platformPlaylistDedupMode != "none") {
-            for (p in allSearchers) {
-                if (!p.hasMember("library@1", "getUserPlaylists")) continue
-                val pls = runCatching { p.getUserPlaylists() }.getOrNull().orEmpty()
-                for (pl in pls) {
-                    val key = "${pl.provider.ifBlank { p.sourceId }}:${pl.id}"
-                    val wantSeed = isItemSelected(tasteCfg.platformPlaylistSeedMode, tasteCfg.selectedPlatformSeedPlaylistKeys, key)
-                    val wantDedup = isItemSelected(tasteCfg.platformPlaylistDedupMode, tasteCfg.selectedPlatformDedupPlaylistKeys, key)
-                    if (!wantSeed && !wantDedup) continue
-                    val tracks = runCatching { p.getPlaylistDetail(pl).second }.getOrNull().orEmpty()
-                    if (wantSeed) {
-                        tracks.mapNotNull { it.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
-                            .distinct().forEach { seedPairs.add(it to "平台歌单 · ${pl.title}") }
+        if ((tasteCfg.platformPlaylistSeedMode != "none" || tasteCfg.platformPlaylistDedupMode != "none") && authedSearchers.isNotEmpty()) {
+            val semAuth = Semaphore(3)
+            val plResults = authedSearchers.filter { it.hasMember("library@1", "getUserPlaylists") }.map { p ->
+                async {
+                    semAuth.withPermit {
+                        val pls = withTimeoutOrNull(4_500L) { runCatching { p.getUserPlaylists() }.getOrNull().orEmpty() }.orEmpty()
+                        pls.take(6).map { pl ->
+                            async {
+                                val key = "${pl.provider.ifBlank { p.sourceId }}:${pl.id}"
+                                val wantSeed = isItemSelected(tasteCfg.platformPlaylistSeedMode, tasteCfg.selectedPlatformSeedPlaylistKeys, key)
+                                val wantDedup = isItemSelected(tasteCfg.platformPlaylistDedupMode, tasteCfg.selectedPlatformDedupPlaylistKeys, key)
+                                if (!wantSeed && !wantDedup) return@async Triple(pl.title, emptyList<Song>(), false to false)
+                                val tracks = withTimeoutOrNull(4_500L) { runCatching { p.getPlaylistDetail(pl).second }.getOrNull().orEmpty() }.orEmpty()
+                                Triple(pl.title, tracks, wantSeed to wantDedup)
+                            }
+                        }.awaitAll()
                     }
-                    if (wantDedup) tracks.forEach(::addOwned)
                 }
+            }.awaitAll().flatten()
+            for ((title, tracks, flags) in plResults) {
+                val (wantSeed, wantDedup) = flags
+                if (wantSeed) {
+                    tracks.mapNotNull { it.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
+                        .distinct().forEach { seedPairs.add(it to "平台歌单 · $title") }
+                }
+                if (wantDedup) tracks.forEach(::addOwned)
             }
         }
 
@@ -169,33 +191,66 @@ fun ForYouScreen(
         val seeds = seedPairs.distinctBy { it.first }.shuffled().take(4)
             .ifEmpty { listOf("华语流行" to "精选热门") }
 
-        val mergedSongs = mutableListOf<CachedForYouSong>()
-        val seenSongs = mutableSetOf<String>()
-        val seenSigs = mutableSetOf<String>()
-        val mergedPls = mutableListOf<CachedForYouPlaylist>()
-        val seenPls = mutableSetOf<String>()
+        // 轮转配对（消除 种子 × 平台 笛卡尔积爆炸），并发度 4 + 4.5s 短超时 + 增量首批先上屏
+        val pairsPerSeed = minOf(3, recallSearchers.size)
+        val songTasks = mutableListOf<Triple<com.coda.android.core.plugins.ScriptPlatform, String, String>>()
+        seeds.forEachIndexed { sIdx, (seed, reason) ->
+            for (k in 0 until pairsPerSeed) {
+                val plat = recallSearchers[(sIdx * pairsPerSeed + k) % recallSearchers.size]
+                songTasks.add(Triple(plat, seed, reason))
+            }
+        }
 
-        for ((seed, reason) in seeds) {
-            for (p in recallSearchers) {
-                val foundSongs = runCatching { p.searchSongs(seed, 10) }.getOrNull().orEmpty()
-                for (s in foundSongs) {
-                    if (isSongOwnedOrDisliked(s, ownedKeys, ownedSigs, dislikedEntries)) continue
-                    val sig = songSignature(s)
-                    if (s.stableKey in seenSongs || (sig.isNotEmpty() && sig in seenSigs)) continue
-                    seenSongs.add(s.stableKey)
-                    if (sig.isNotEmpty()) seenSigs.add(sig)
-                    mergedSongs.add(CachedForYouSong(s, "$reason · $seed"))
-                }
-                val foundPls = runCatching { p.searchPlaylists(seed, 4) }.getOrNull().orEmpty()
-                for (pl in foundPls) {
-                    val key = "${pl.provider}:${pl.id}"
-                    if (pl.id.isNotBlank() && seenPls.add(key)) {
-                        mergedPls.add(CachedForYouPlaylist(pl, "相似风格 · $seed"))
+        val mergedSongs = java.util.Collections.synchronizedList(mutableListOf<CachedForYouSong>())
+        val seenSongs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val seenSigs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val mergedPls = java.util.Collections.synchronizedList(mutableListOf<CachedForYouPlaylist>())
+        val seenPls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val sem = Semaphore(4)
+        var partialEmitted = false
+
+        val sJobs = songTasks.map { (p, seed, reason) ->
+            async {
+                sem.withPermit {
+                    val found = withTimeoutOrNull(4_500L) {
+                        runCatching { p.searchSongs(seed, 12) }.getOrNull().orEmpty()
+                    }.orEmpty()
+                    var addedAny = false
+                    for (s in found) {
+                        if (isSongOwnedOrDisliked(s, ownedKeys, ownedSigs, dislikedEntries)) continue
+                        val sig = songSignature(s)
+                        if (!seenSongs.add(s.stableKey)) continue
+                        if (sig.isNotEmpty() && !seenSigs.add(sig)) continue
+                        mergedSongs.add(CachedForYouSong(s, "$reason · $seed"))
+                        addedAny = true
+                    }
+                    if (addedAny && onPartial != null && (!partialEmitted || mergedSongs.size % 8 == 0)) {
+                        partialEmitted = true
+                        val snapSongs = synchronized(mergedSongs) { mergedSongs.toList().take(36) }
+                        val snapPls = synchronized(mergedPls) { mergedPls.toList().take(12) }
+                        onPartial(snapSongs, snapPls)
                     }
                 }
             }
         }
-        return Pair(mergedSongs.shuffled().take(36), mergedPls.shuffled().take(12))
+        val pJobs = seeds.take(minOf(4, recallSearchers.size)).mapIndexed { idx, (seed, _) ->
+            val p = recallSearchers[idx % recallSearchers.size]
+            async {
+                sem.withPermit {
+                    val foundPls = withTimeoutOrNull(4_500L) {
+                        runCatching { p.searchPlaylists(seed, 4) }.getOrNull().orEmpty()
+                    }.orEmpty()
+                    for (pl in foundPls) {
+                        val key = "${pl.provider}:${pl.id}"
+                        if (pl.id.isNotBlank() && seenPls.add(key)) {
+                            mergedPls.add(CachedForYouPlaylist(pl, "相似风格 · $seed"))
+                        }
+                    }
+                }
+            }
+        }
+        (sJobs + pJobs).awaitAll()
+        Pair(mergedSongs.toList().shuffled().take(36), mergedPls.toList().shuffled().take(12))
     }
 
     fun refresh(force: Boolean = true) {
@@ -206,7 +261,13 @@ fun ForYouScreen(
         }
         loading = true
         scope.launch {
-            val (s, p) = generateBatch()
+            val (s, p) = generateBatch { partSongs, partPls ->
+                if (partSongs.isNotEmpty()) {
+                    recSongs = partSongs
+                    recPlaylists = partPls
+                    loading = false
+                }
+            }
             recSongs = s
             recPlaylists = p
             runtime.forYouCache = CachedForYouState(s, p, loadedKey)

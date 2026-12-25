@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -187,7 +188,17 @@ private fun lerpColor(a: Color, b: Color, t: Float): Color {
 }
 
 /**
- * 精致细轨道自绘播放进度条（3.5dp 轨道 + 13dp 纯白圆点，拖动轻放大至 16dp）。
+ * 无水波纹触摸拦截修饰符：挂在全屏播放页 / 详情页 / 二级子页 / 居中弹窗根容器上，
+ * 彻底杜绝 Compose 纯背景 Box 的点击穿透（如点空白处误触底下的红心或歌曲行）。
+ */
+@Composable
+fun noRippleConsumeModifier(): Modifier {
+    val src = remember { MutableInteractionSource() }
+    return Modifier.clickable(interactionSource = src, indication = null) {}
+}
+
+/**
+ * 精致细轨道自绘滑块（播放进度条默认 3.5dp + 6dp 圆点；compact 模式 3dp + 4.5dp 圆点，用于音量与歌词缩放）。
  */
 @Composable
 fun CodaProgressSlider(
@@ -196,21 +207,27 @@ fun CodaProgressSlider(
     accentColor: Color,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    trackColor: Color = Color(0x36FFFFFF)
 ) {
     var dragging by remember { mutableStateOf(false) }
     val thumbRadius by animateDpAsState(
-        targetValue = if (dragging) 8.dp else 6.dp,
+        targetValue = if (compact) (if (dragging) 6.dp else 4.5.dp) else (if (dragging) 8.dp else 6.dp),
         animationSpec = tween(140),
         label = "thumbSize"
     )
-    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1f)
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-4f)
     val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val boxH = if (compact) 24.dp else 28.dp
+    val canvasH = if (compact) 16.dp else 20.dp
+    val trackHDp = if (compact) 3.dp else 3.5.dp
+    val padDp = if (compact) 5.5.dp else 7.dp
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(boxH)
             .pointerInput(valueRange) {
                 detectTapGestures { offset ->
                     val ratio = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -242,16 +259,16 @@ fun CodaProgressSlider(
             },
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(canvasH)) {
             if (size.width < 1f || size.height < 1f) return@Canvas
             val cy = size.height / 2f
-            val trackH = 3.5.dp.toPx()
-            val pad = 7.dp.toPx()
+            val trackH = trackHDp.toPx()
+            val pad = padDp.toPx()
             val usableW = (size.width - pad * 2).coerceAtLeast(1f)
             val activeX = pad + usableW * fraction
 
             drawRoundRect(
-                color = Color(0x36FFFFFF),
+                color = trackColor,
                 topLeft = Offset(pad, cy - trackH / 2f),
                 size = Size(usableW, trackH),
                 cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
@@ -268,10 +285,10 @@ fun CodaProgressSlider(
                     cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
                 )
             }
-            // 柔和圆点外晕
+            // 柔和圆点外晕与清晰描边（浅色主题下亦清晰可见）
             drawCircle(
-                color = Color(0x40000000),
-                radius = thumbRadius.toPx() + 2.5.dp.toPx(),
+                color = Color(0x38000000),
+                radius = thumbRadius.toPx() + 1.8.dp.toPx(),
                 center = Offset(activeX, cy)
             )
             drawCircle(

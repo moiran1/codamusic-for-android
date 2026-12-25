@@ -66,6 +66,9 @@ import com.coda.android.ui.theme.LocalCodaPalette
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val HOME_TAB_ALL = "__all__"
 
@@ -160,39 +163,83 @@ fun HomeScreen(
         loading = true
         scope.launch {
             if (partitionId == HOME_TAB_ALL) {
-                val feeds = platforms.map { p -> async { runCatching { p.getHomeFeed() }.getOrNull() } }.awaitAll().filterNotNull()
-                val chs = platforms.map { p -> async { runCatching { p.getToplists() }.getOrNull().orEmpty() } }.awaitAll()
-                val als = platforms.map { p -> async { runCatching { p.getNewAlbums(10) }.getOrNull().orEmpty() } }.awaitAll()
-                val ars = platforms.map { p -> async { runCatching { p.getTopArtists(10) }.getOrNull().orEmpty() } }.awaitAll()
+                val sem = Semaphore(4)
+                val feedJob = async {
+                    platforms.map { p ->
+                        async {
+                            sem.withPermit {
+                                withTimeoutOrNull(5_000L) { runCatching { p.getHomeFeed() }.getOrNull() }
+                            }
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                val chJob = async {
+                    platforms.map { p ->
+                        async {
+                            sem.withPermit {
+                                withTimeoutOrNull(5_000L) { runCatching { p.getToplists() }.getOrNull().orEmpty() }.orEmpty()
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val alJob = async {
+                    platforms.map { p ->
+                        async {
+                            sem.withPermit {
+                                withTimeoutOrNull(5_000L) { runCatching { p.getNewAlbums(10) }.getOrNull().orEmpty() }.orEmpty()
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val arJob = async {
+                    platforms.map { p ->
+                        async {
+                            sem.withPermit {
+                                withTimeoutOrNull(5_000L) { runCatching { p.getTopArtists(10) }.getOrNull().orEmpty() }.orEmpty()
+                            }
+                        }
+                    }.awaitAll()
+                }
+                // 主推荐歌单/单曲最快回来即刻上屏，不等其他货架！
+                val feeds = feedJob.await()
                 playlists = roundRobinPlaylists(feeds.map { it.playlists })
                 songs = roundRobinSongs(feeds.map { it.songs })
-                charts = roundRobinPlaylists(chs)
-                albums = roundRobinAlbums(als)
-                artists = roundRobinArtists(ars)
                 categories = emptyList()
                 selectedCategory = ""
                 categoryPlaylists = emptyList()
+                if (playlists.isNotEmpty() || songs.isNotEmpty()) {
+                    loading = false
+                    saveCache(partitionId)
+                }
+                charts = roundRobinPlaylists(chJob.await())
+                albums = roundRobinAlbums(alJob.await())
+                artists = roundRobinArtists(arJob.await())
             } else {
                 val p = runtime.pluginManager.getPlatform(partitionId)
                 if (p != null) {
-                    val feedDef = async { runCatching { p.getHomeFeed() }.getOrNull() }
-                    val chDef = async { runCatching { p.getToplists() }.getOrNull().orEmpty() }
-                    val alDef = async { runCatching { p.getNewAlbums(12) }.getOrNull().orEmpty() }
-                    val arDef = async { runCatching { p.getTopArtists(12) }.getOrNull().orEmpty() }
-                    val catDef = async { runCatching { p.getExploreCategories() }.getOrNull().orEmpty() }
+                    val feedDef = async { withTimeoutOrNull(5_000L) { runCatching { p.getHomeFeed() }.getOrNull() } }
+                    val chDef = async { withTimeoutOrNull(5_000L) { runCatching { p.getToplists() }.getOrNull().orEmpty() }.orEmpty() }
+                    val alDef = async { withTimeoutOrNull(5_000L) { runCatching { p.getNewAlbums(12) }.getOrNull().orEmpty() }.orEmpty() }
+                    val arDef = async { withTimeoutOrNull(5_000L) { runCatching { p.getTopArtists(12) }.getOrNull().orEmpty() }.orEmpty() }
+                    val catDef = async { withTimeoutOrNull(5_000L) { runCatching { p.getExploreCategories() }.getOrNull().orEmpty() }.orEmpty() }
                     val feed = feedDef.await()
                     if (feed != null) {
                         playlists = feed.playlists.distinctBy { "${it.provider}:${it.id}" }
                         songs = feed.songs.distinctBy { it.stableKey }
+                        loading = false
                     }
                     charts = chDef.await().distinctBy { "${it.provider}:${it.id}" }
                     albums = alDef.await().distinctBy { "${it.provider}:${it.id}" }
                     artists = arDef.await().distinctBy { "${it.provider}:${it.id}" }
                     val cats = catDef.await()
                     categories = cats
+                    loading = false
+                    saveCache(partitionId)
                     if (cats.isNotEmpty()) {
                         selectedCategory = cats.first()
-                        categoryPlaylists = runCatching { p.getCategoryPlaylists(selectedCategory, 12, 0) }.getOrNull().orEmpty()
+                        categoryPlaylists = withTimeoutOrNull(5_000L) {
+                            runCatching { p.getCategoryPlaylists(selectedCategory, 12, 0) }.getOrNull().orEmpty()
+                        }.orEmpty()
                     } else {
                         selectedCategory = ""
                         categoryPlaylists = emptyList()

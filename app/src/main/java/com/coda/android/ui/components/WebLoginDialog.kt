@@ -122,7 +122,7 @@ fun WebLoginDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.modalScrim)
-            .clickable(enabled = false) {},
+            .then(noRippleConsumeModifier()),
         contentAlignment = Alignment.Center
     ) {
         Column(

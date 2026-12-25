@@ -51,6 +51,10 @@ import com.coda.android.core.app.inferTastePresetMode
 import com.coda.android.core.app.isItemSelected
 import com.coda.android.core.app.toggleItemSelection
 import com.coda.android.ui.theme.LocalCodaPalette
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 
 private data class PlatformPlRow(val key: String, val provider: String, val title: String, val trackCount: Int)
 
@@ -86,20 +90,26 @@ fun TasteSettingsModal(
     val allRecallIds = remember(recallPlatforms) { recallPlatforms.map { it.sourceId } }
 
     LaunchedEffect(Unit) {
-        val eligible = runtime.pluginManager.getEnabledPlatforms().filter { it.hasMember("library@1", "getUserPlaylists") }
+        val loggedInIds = runtime.accounts.value.map { it.provider }.toSet()
+        val eligible = runtime.pluginManager.getEnabledPlatforms()
+            .filter { it.sourceId in loggedInIds && it.hasMember("library@1", "getUserPlaylists") }
         if (eligible.isEmpty()) {
-            platformTip = "当前无支持账号歌单读取的已启用平台插件"
+            platformTip = "未读取到已登录平台歌单（可先在「平台账号管理」登录）"
             return@LaunchedEffect
         }
         loadingPlatform = true
-        val out = mutableListOf<PlatformPlRow>()
-        for (p in eligible) {
-            runCatching { p.getUserPlaylists() }.onSuccess { list ->
-                list.forEach { pl ->
-                    val prov = pl.provider.ifBlank { p.sourceId }
-                    out.add(PlatformPlRow("$prov:${pl.id}", prov, pl.title, pl.trackCount ?: 0))
+        val out = coroutineScope {
+            eligible.map { p ->
+                async {
+                    val list = withTimeoutOrNull(4_500L) {
+                        runCatching { p.getUserPlaylists() }.getOrNull().orEmpty()
+                    }.orEmpty()
+                    list.map { pl ->
+                        val prov = pl.provider.ifBlank { p.sourceId }
+                        PlatformPlRow("$prov:${pl.id}", prov, pl.title, pl.trackCount ?: 0)
+                    }
                 }
-            }
+            }.awaitAll().flatten()
         }
         platformRows = out
         if (out.isEmpty()) platformTip = "未读取到已登录平台歌单（可先在「平台账号管理」登录）"

@@ -86,7 +86,7 @@ fun CenteredModalContainer(
                 .clip(RoundedCornerShape(22.dp))
                 .background(palette.modalBg)
                 .border(1.dp, palette.hairlineStrong, RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
+                .then(noRippleConsumeModifier())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

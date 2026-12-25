@@ -62,6 +62,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val SEARCH_TABS = listOf("歌曲", "歌单", "专辑", "歌手")
 
@@ -148,34 +151,65 @@ fun SearchScreen(
         if (append) loadingMore = true else searching = true
         val offset = if (append) pageOffset else 0
         scope.launch {
-            when (activeTab) {
-                0 -> {
-                    val buckets = searchers.map { p -> async { runCatching { p.searchSongs(q, 20, offset) }.getOrNull().orEmpty() } }.awaitAll()
-                    val merged = roundRobinMerge(buckets)
-                    songs = if (append) (songs + merged).distinctBy { it.stableKey } else merged
-                    pageOffset = offset + 20
-                }
-                1 -> {
-                    val buckets = searchers.map { p -> async { runCatching { p.searchPlaylists(q, 12, offset) }.getOrNull().orEmpty() } }.awaitAll()
-                    val merged = roundRobinMerge(buckets)
-                    playlists = if (append) (playlists + merged).distinctBy { "${it.provider}:${it.id}" } else merged
-                    pageOffset = offset + 12
-                }
-                2 -> {
-                    val buckets = searchers.map { p -> async { runCatching { p.searchAlbums(q, 12, offset) }.getOrNull().orEmpty() } }.awaitAll()
-                    val merged = roundRobinMerge(buckets)
-                    albums = if (append) (albums + merged).distinctBy { "${it.provider}:${it.id}" } else merged
-                    pageOffset = offset + 12
-                }
-                else -> {
-                    val buckets = searchers.map { p -> async { runCatching { p.searchArtists(q, 12, offset) }.getOrNull().orEmpty() } }.awaitAll()
-                    val merged = roundRobinMerge(buckets)
-                    artists = if (append) (artists + merged).distinctBy { "${it.provider}:${it.id}" } else merged
-                    pageOffset = offset + 12
+            val sem = Semaphore(4)
+            if (!append) {
+                when (activeTab) {
+                    0 -> songs = emptyList()
+                    1 -> playlists = emptyList()
+                    2 -> albums = emptyList()
+                    else -> artists = emptyList()
                 }
             }
-            searching = false
-            loadingMore = false
+            val pending = java.util.concurrent.atomic.AtomicInteger(searchers.size)
+            searchers.forEach { p ->
+                launch {
+                    sem.withPermit {
+                        when (activeTab) {
+                            0 -> {
+                                val res = withTimeoutOrNull(5_000L) {
+                                    runCatching { p.searchSongs(q, 20, offset) }.getOrNull().orEmpty()
+                                }.orEmpty()
+                                if (res.isNotEmpty()) {
+                                    songs = (songs + res).distinctBy { it.stableKey }
+                                    searching = false
+                                }
+                            }
+                            1 -> {
+                                val res = withTimeoutOrNull(5_000L) {
+                                    runCatching { p.searchPlaylists(q, 12, offset) }.getOrNull().orEmpty()
+                                }.orEmpty()
+                                if (res.isNotEmpty()) {
+                                    playlists = (playlists + res).distinctBy { "${it.provider}:${it.id}" }
+                                    searching = false
+                                }
+                            }
+                            2 -> {
+                                val res = withTimeoutOrNull(5_000L) {
+                                    runCatching { p.searchAlbums(q, 12, offset) }.getOrNull().orEmpty()
+                                }.orEmpty()
+                                if (res.isNotEmpty()) {
+                                    albums = (albums + res).distinctBy { "${it.provider}:${it.id}" }
+                                    searching = false
+                                }
+                            }
+                            else -> {
+                                val res = withTimeoutOrNull(5_000L) {
+                                    runCatching { p.searchArtists(q, 12, offset) }.getOrNull().orEmpty()
+                                }.orEmpty()
+                                if (res.isNotEmpty()) {
+                                    artists = (artists + res).distinctBy { "${it.provider}:${it.id}" }
+                                    searching = false
+                                }
+                            }
+                        }
+                    }
+                    if (pending.decrementAndGet() == 0) {
+                        searching = false
+                        loadingMore = false
+                        pageOffset = offset + if (activeTab == 0) 20 else 12
+                    }
+                }
+            }
         }
     }
 

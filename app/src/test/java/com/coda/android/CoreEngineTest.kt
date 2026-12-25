@@ -21,12 +21,14 @@ import com.coda.android.core.model.PersistedPlayerState
 import com.coda.android.core.model.PlayMode
 import com.coda.android.core.model.Song
 import com.coda.android.core.model.SourceSelectionMode
+import com.coda.android.core.model.TimedLyricLine
 import com.coda.android.core.player.SwitchCandidate
 import com.coda.android.core.player.SwitchCandidateKind
 import com.coda.android.core.player.buildSmartRecommendations
 import com.coda.android.core.player.scoreCandidateMatch
 import com.coda.android.core.player.shouldPreservePositionOnSwitch
 import com.coda.android.core.plugins.isNewerVersion
+import com.coda.android.core.plugins.looksForeignLyrics
 import com.coda.android.core.plugins.resolveCrossPlatformMatch
 import com.coda.android.ui.theme.paletteFor
 import kotlinx.serialization.encodeToString
@@ -337,5 +339,26 @@ class CoreEngineTest {
         assertEquals(PlayMode.SHUFFLE, decoded.playMode)
         assertEquals(SourceSelectionMode.OFFICIAL_ONLY, decoded.sourceMode)
         assertEquals("稻香", decoded.queue.first().title)
+    }
+
+    @Test
+    fun looksForeignLyrics_distinguishesChineseAndForeignText() {
+        val cnLines = listOf(
+            TimedLyricLine(0L, 3000L, "故事的小黄花 从出生那年就飘着"),
+            TimedLyricLine(3000L, 6000L, "童年的荡秋千 随记忆一直晃到现在")
+        )
+        assertFalse(looksForeignLyrics(cnLines))
+
+        val enLines = listOf(
+            TimedLyricLine(0L, 3000L, "You are a million miles away tonight"),
+            TimedLyricLine(3000L, 6000L, "I say you light up every single day")
+        )
+        assertTrue(looksForeignLyrics(enLines))
+
+        val jpLines = listOf(
+            TimedLyricLine(0L, 3000L, "君の名は いつまでも忘れないよ"),
+            TimedLyricLine(3000L, 6000L, "この空の向こうへ走り出す")
+        )
+        assertTrue(looksForeignLyrics(jpLines))
     }
 }

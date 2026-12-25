@@ -9,6 +9,7 @@ import com.coda.android.core.model.LxScriptRecord
 import com.coda.android.core.model.LyricsData
 import com.coda.android.core.model.Song
 import com.coda.android.core.model.SourceSelectionMode
+import com.coda.android.core.model.TimedLyricLine
 import com.coda.android.core.model.WebSessionRequest
 import com.coda.android.core.net.NetRequest
 import com.coda.android.core.net.NetResponse
@@ -16,6 +17,10 @@ import com.coda.android.core.net.OkHttpNetProvider
 import com.coda.android.core.player.PublicLyricFallback
 import com.coda.android.core.sandbox.WebViewSandboxHost
 import com.coda.android.core.storage.AppPreferences
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,6 +100,25 @@ internal fun resolveCrossPlatformMatch(target: Song, candidates: List<Song>): So
     return if (scored != null && scored.second >= 60) scored.first else null
 }
 
+/**
+ * 判断主歌词是否明显为外文歌曲（中文歌绝不触发跨平台找译文的无效等待）。
+ */
+internal fun looksForeignLyrics(lines: List<TimedLyricLine>): Boolean {
+    var hanCount = 0
+    var foreignCount = 0
+    for (line in lines.take(40)) {
+        for (ch in line.text) {
+            when {
+                ch.code in 0x4E00..0x9FFF -> hanCount++
+                ch in 'a'..'z' || ch in 'A'..'Z' -> foreignCount++
+                ch.code in 0x3040..0x30FF || ch.code in 0xAC00..0xD7AF -> foreignCount++
+            }
+        }
+    }
+    val total = hanCount + foreignCount
+    return foreignCount >= 12 && total > 0 && hanCount.toFloat() / total.toFloat() < 0.25f
+}
+
 class PluginManager(
     private val context: Context,
     private val prefs: AppPreferences,
@@ -109,6 +133,7 @@ class PluginManager(
     private val pluginRuntimes = ConcurrentHashMap<String, PluginRuntime>()
     private val platforms = ConcurrentHashMap<String, ScriptPlatform>()
     private val lxRuntimes = ConcurrentHashMap<String, LxRuntime>()
+    private val lyricsCache = ConcurrentHashMap<String, LyricsData>()
     private val logEntries = CopyOnWriteArrayList<DiagnosticLogEntry>()
 
     private val _version = MutableStateFlow(0)
@@ -145,28 +170,31 @@ class PluginManager(
 
     fun getLxScripts(): List<LxScriptRecord> = prefs.lxScripts
 
-    suspend fun restoreAllAsync() {
-        val sem = Semaphore(3)
-        for (rec in prefs.installedPlugins) {
-            if (!rec.enabled) continue
-            runCatching {
-                sem.withPermit {
-                    activatePluginRecord(rec)
+    fun getCachedLyrics(song: Song): LyricsData? = lyricsCache[song.stableKey]
+
+    suspend fun restoreAllAsync() = coroutineScope {
+        val sem = Semaphore(4)
+        val pluginJobs = prefs.installedPlugins.filter { it.enabled }.map { rec ->
+            async {
+                runCatching {
+                    sem.withPermit { activatePluginRecord(rec) }
+                    bumpVersion()
+                }.onFailure { e ->
+                    log(rec.manifest.id, "error", "恢复插件失败：${e.message}")
                 }
-            }.onFailure { e ->
-                log(rec.manifest.id, "error", "恢复插件失败：${e.message}")
             }
         }
-        for (rec in prefs.lxScripts) {
-            if (!rec.enabled) continue
-            runCatching {
-                sem.withPermit {
-                    activateLxRecord(rec)
+        val lxJobs = prefs.lxScripts.filter { it.enabled }.map { rec ->
+            async {
+                runCatching {
+                    sem.withPermit { activateLxRecord(rec) }
+                    bumpVersion()
+                }.onFailure { e ->
+                    log(rec.id, "error", "恢复洛雪音源失败：${e.message}")
                 }
-            }.onFailure { e ->
-                log(rec.id, "error", "恢复洛雪音源失败：${e.message}")
             }
         }
+        (pluginJobs + lxJobs).awaitAll()
         bumpVersion()
     }
 
@@ -435,14 +463,16 @@ class PluginManager(
             for (p in candidates) {
                 if (p.displayName in skipLabels) continue
                 if (p.sourceId == song.provider || song.provider.isBlank()) {
-                    runCatching { p.getAudioUrl(song, quality) }.getOrNull()?.let { return it }
+                    withTimeoutOrNull(5_000L) { runCatching { p.getAudioUrl(song, quality) }.getOrNull() }?.let { return it }
                 } else if (p.canSearch() && searchQuery.isNotEmpty()) {
-                    val matched = runCatching {
-                        val hits = p.searchSongs(searchQuery, 5)
-                        resolveCrossPlatformMatch(song, hits)
-                    }.getOrNull()
+                    val matched = withTimeoutOrNull(4_500L) {
+                        runCatching {
+                            val hits = p.searchSongs(searchQuery, 5)
+                            resolveCrossPlatformMatch(song, hits)
+                        }.getOrNull()
+                    }
                     if (matched != null) {
-                        runCatching { p.getAudioUrl(matched, quality) }.getOrNull()?.let { return it }
+                        withTimeoutOrNull(5_000L) { runCatching { p.getAudioUrl(matched, quality) }.getOrNull() }?.let { return it }
                     }
                 }
             }
@@ -480,46 +510,79 @@ class PluginManager(
     }
 
     suspend fun fetchLyrics(song: Song): LyricsData? {
+        lyricsCache[song.stableKey]?.let { return it }
         val ordered = getEnabledPlatforms()
         val own = ordered.firstOrNull { it.sourceId == song.provider }
-        val candidates = if (own != null) listOf(own) + ordered.filter { it.sourceId != own.sourceId } else ordered
-        val query = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
 
-        var bestNoTrans: LyricsData? = null
-        // 1. 优先原平台直取
+        // 1. 原平台直取：只要拿到有效歌词立刻缓存并返回，绝不因缺译文阻塞首显！
         if (own != null) {
-            val res = runCatching { own.getLyrics(song) }.getOrNull()
+            val res = withTimeoutOrNull(4_000L) {
+                runCatching { own.getLyrics(song) }.getOrNull()
+            }
             if (res != null && res.lines.isNotEmpty()) {
-                if (res.lines.any { !it.translation.isNullOrBlank() }) return res
-                bestNoTrans = res
+                lyricsCache[song.stableKey] = res
+                return res
             }
         }
 
-        // 2. 跨平台按歌名+歌手匹配查歌词（避免拿 A 平台 ID 查 B 平台）
-        var triedCross = 0
-        for (p in candidates) {
-            if (p.sourceId == own?.sourceId) continue
-            if (triedCross >= 3) break
-            if (!p.canSearch() || query.isEmpty()) continue
-            triedCross++
-            val matched = runCatching {
-                resolveCrossPlatformMatch(song, p.searchSongs(query, 5))
-            }.getOrNull() ?: continue
-            val res = runCatching { p.getLyrics(matched) }.getOrNull()
-            if (res != null && res.lines.isNotEmpty()) {
-                if (res.lines.any { !it.translation.isNullOrBlank() }) return res
-                if (bestNoTrans == null) bestNoTrans = res
+        // 2. 原平台无歌词时：并发查最多 3 个可搜索平台 + 公开歌词接口兜底（4s 短超时）
+        val query = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
+        val crossCandidates = ordered.filter { it.sourceId != own?.sourceId && it.canSearch() && query.isNotEmpty() }.take(3)
+        val results = coroutineScope {
+            val pluginJobs = crossCandidates.map { p ->
+                async {
+                    withTimeoutOrNull(4_000L) {
+                        val matched = runCatching { resolveCrossPlatformMatch(song, p.searchSongs(query, 5)) }.getOrNull()
+                            ?: return@withTimeoutOrNull null
+                        runCatching { p.getLyrics(matched) }.getOrNull()
+                    }
+                }
             }
+            val pubJob = async {
+                withTimeoutOrNull(4_000L) {
+                    runCatching { PublicLyricFallback.fetchFallbackLyrics(song, netProvider) }.getOrNull()
+                }
+            }
+            (pluginJobs + pubJob).awaitAll().filterNotNull().filter { it.lines.isNotEmpty() }
         }
+        val best = results.firstOrNull { data -> data.lines.any { !it.translation.isNullOrBlank() } }
+            ?: results.firstOrNull()
+        if (best != null) {
+            lyricsCache[song.stableKey] = best
+        }
+        return best
+    }
 
-        // 3. 公开歌词接口兜底（网易云 / 酷狗）
-        val fallback = runCatching { PublicLyricFallback.fetchFallbackLyrics(song, netProvider) }.getOrNull()
-        if (fallback != null && fallback.lines.isNotEmpty()) {
-            if (bestNoTrans == null || fallback.lines.any { !it.translation.isNullOrBlank() }) {
-                return fallback
+    /**
+     * 后台静默补译文：仅当主歌词明显为外文且当前没有译文时才触发，绝不拖慢中文歌切歌速度。
+     */
+    suspend fun fetchTranslationUpgradeIfForeign(song: Song, current: LyricsData): LyricsData? {
+        if (current.lines.any { !it.translation.isNullOrBlank() }) return null
+        if (!looksForeignLyrics(current.lines)) return null
+        val query = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
+        val candidates = getEnabledPlatforms().filter { it.sourceId != song.provider && it.canSearch() && query.isNotEmpty() }.take(2)
+        val results = coroutineScope {
+            val pluginJobs = candidates.map { p ->
+                async {
+                    withTimeoutOrNull(4_000L) {
+                        val matched = runCatching { resolveCrossPlatformMatch(song, p.searchSongs(query, 5)) }.getOrNull()
+                            ?: return@withTimeoutOrNull null
+                        runCatching { p.getLyrics(matched) }.getOrNull()
+                    }
+                }
             }
+            val pubJob = async {
+                withTimeoutOrNull(4_000L) {
+                    runCatching { PublicLyricFallback.fetchFallbackLyrics(song, netProvider) }.getOrNull()
+                }
+            }
+            (pluginJobs + pubJob).awaitAll().filterNotNull()
         }
-        return bestNoTrans
+        val upgraded = results.firstOrNull { data -> data.lines.isNotEmpty() && data.lines.any { !it.translation.isNullOrBlank() } }
+        if (upgraded != null) {
+            lyricsCache[song.stableKey] = upgraded
+        }
+        return upgraded
     }
 
     private fun mapToLxPlatform(provider: String): String = when (provider.lowercase()) {

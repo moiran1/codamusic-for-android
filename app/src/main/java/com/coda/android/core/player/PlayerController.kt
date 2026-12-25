@@ -638,9 +638,15 @@ class PlayerController(
 
         prefetchJob = scope.launch {
             delay(3_000L)
-            runCatching {
-                val resolved = getCachedOrResolve(nextSong, quality, emptySet(), sourceMode)
-                cacheManager.prefetchHead(resolved.url, resolved.headers, cacheKey)
+            // 并行预热下一首音频首段 + 下一首歌词（切下一首瞬间 0ms 秒出歌词）
+            launch {
+                runCatching {
+                    val resolved = getCachedOrResolve(nextSong, quality, emptySet(), sourceMode)
+                    cacheManager.prefetchHead(resolved.url, resolved.headers, cacheKey)
+                }
+            }
+            launch {
+                runCatching { pluginManager.fetchLyrics(nextSong) }
             }
         }
     }
@@ -703,10 +709,11 @@ class PlayerController(
         cacheManager.cancelActivePrefetch()
         if (resetFailed) {
             failedLabels.clear()
+            val cachedLyrics = pluginManager.getCachedLyrics(song)
             _uiState.update {
                 it.copy(
                     status = PlaybackStatus.LOADING,
-                    lyrics = emptyList(),
+                    lyrics = cachedLyrics?.lines.orEmpty(),
                     errorMessage = "",
                     activeSourceLabel = "",
                     durationMs = song.durationMs,
@@ -714,7 +721,9 @@ class PlayerController(
                 )
             }
             _progressState.value = PlayerProgressState(startPositionMs, song.durationMs, System.currentTimeMillis())
-            loadLyricsAsync(song, gen)
+            if (cachedLyrics == null) {
+                loadLyricsAsync(song, gen)
+            }
         } else {
             _uiState.update { it.copy(status = PlaybackStatus.LOADING, errorMessage = "正在切换备用音源...", isBuffering = true) }
         }
@@ -823,9 +832,14 @@ class PlayerController(
     private fun loadLyricsAsync(song: Song, gen: Int) {
         scope.launch {
             try {
-                val lyrics = pluginManager.fetchLyrics(song)
-                if (gen == loadGeneration && lyrics != null) {
+                val lyrics = pluginManager.fetchLyrics(song) ?: return@launch
+                if (gen == loadGeneration) {
                     _uiState.update { it.copy(lyrics = lyrics.lines) }
+                }
+                // 外文歌词缺译文时后台静默补译文并热更新，绝不阻塞主歌词首显
+                val upgraded = pluginManager.fetchTranslationUpgradeIfForeign(song, lyrics)
+                if (upgraded != null && gen == loadGeneration) {
+                    _uiState.update { it.copy(lyrics = upgraded.lines) }
                 }
             } catch (_: Exception) {
             }

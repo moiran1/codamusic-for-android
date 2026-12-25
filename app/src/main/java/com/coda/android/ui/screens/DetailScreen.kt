@@ -67,9 +67,13 @@ import com.coda.android.ui.components.CodaSearchBar
 import com.coda.android.ui.components.CodaSongRow
 import com.coda.android.ui.components.CoverHeroGradientBackground
 import com.coda.android.ui.components.PlatformTag
+import com.coda.android.ui.components.noRippleConsumeModifier
 import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
 @Composable
@@ -179,18 +183,25 @@ fun DetailScreen(
                 loading = true
                 val p = runtime.pluginManager.getPlatform(target.provider)
                 if (p != null) {
-                    runCatching { p.getArtistDetail(target.artist) }.onSuccess { (ar, list) ->
-                        if (ar != null) {
-                            headerTitle = ar.name
-                            headerSubtitle = ar.description.ifBlank { headerSubtitle }
-                            headerCover = ar.coverUrl ?: headerCover
+                    coroutineScope {
+                        val detailDef = async { withTimeoutOrNull(5_000L) { runCatching { p.getArtistDetail(target.artist) }.getOrNull() } }
+                        val albumsDef = async { withTimeoutOrNull(5_000L) { runCatching { p.getArtistAlbums(target.artist, 24) }.getOrNull().orEmpty() }.orEmpty() }
+                        val similarDef = async { withTimeoutOrNull(5_000L) { runCatching { p.getSimilarArtists(target.artist) }.getOrNull().orEmpty() }.orEmpty() }
+                        detailDef.await()?.let { (ar, list) ->
+                            if (ar != null) {
+                                headerTitle = ar.name
+                                headerSubtitle = ar.description.ifBlank { headerSubtitle }
+                                headerCover = ar.coverUrl ?: headerCover
+                            }
+                            songs = list
                         }
-                        songs = list
+                        loading = false
+                        artistAlbums = albumsDef.await()
+                        similarArtists = similarDef.await()
                     }
-                    artistAlbums = runCatching { p.getArtistAlbums(target.artist, 24) }.getOrNull().orEmpty()
-                    similarArtists = runCatching { p.getSimilarArtists(target.artist) }.getOrNull().orEmpty()
+                } else {
+                    loading = false
                 }
-                loading = false
             }
         }
     }
@@ -240,7 +251,7 @@ fun DetailScreen(
 
     val bgBase = palette.canvasBg
 
-    Box(modifier = Modifier.fillMaxSize().background(bgBase)) {
+    Box(modifier = Modifier.fillMaxSize().background(bgBase).then(noRippleConsumeModifier())) {
         CoverHeroGradientBackground(
             coverUrl = headerCover,
             accent = palette.accent,

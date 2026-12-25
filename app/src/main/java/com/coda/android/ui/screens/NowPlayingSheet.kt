@@ -60,8 +60,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -118,6 +116,7 @@ import com.coda.android.ui.components.FluidAmbientBackground
 import com.coda.android.ui.components.QueueModal
 import com.coda.android.ui.components.SourceSwitcherModal
 import com.coda.android.ui.components.VinylDiscView
+import com.coda.android.ui.components.noRippleConsumeModifier
 import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
 import kotlinx.coroutines.delay
@@ -286,6 +285,7 @@ fun NowPlayingSheet(
             .fillMaxSize()
             .offset { IntOffset(0, animatedOffsetY.roundToInt().coerceAtLeast(0)) }
             .background(Color(0xFF09090E))
+            .then(noRippleConsumeModifier())
     ) {
         if (fluidBgEnabled) {
             FluidAmbientBackground(
@@ -618,16 +618,14 @@ fun NowPlayingSheet(
                         ) {
                             if (showVolumeSlider) {
                                 Icon(Icons.Rounded.VolumeUp, null, tint = Color(0xCCFFFFFF), modifier = Modifier.size(16.dp))
-                                Slider(
+                                CodaProgressSlider(
                                     value = ui.volume,
                                     valueRange = 0f..1f,
+                                    accentColor = palette.accent,
                                     onValueChange = { runtime.player.setVolume(it) },
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = palette.accent,
-                                        inactiveTrackColor = Color(0x40FFFFFF)
-                                    ),
-                                    modifier = Modifier.width(88.dp).padding(horizontal = 4.dp)
+                                    onValueChangeFinished = {},
+                                    compact = true,
+                                    modifier = Modifier.width(96.dp).padding(horizontal = 4.dp)
                                 )
                             }
                             GlassPillBtn(
@@ -896,11 +894,14 @@ fun NowPlayingSheet(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("歌词字号缩放：${(lyricFontScale * 100).roundToInt()}%", color = palette.textPrimary, fontSize = 13.sp)
-                        Slider(
+                        CodaProgressSlider(
                             value = lyricFontScale,
                             valueRange = 0.75f..1.45f,
+                            accentColor = palette.accent,
                             onValueChange = { runtime.setLyricFontScale(it) },
-                            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                            onValueChangeFinished = {},
+                            compact = true,
+                            trackColor = palette.hairlineStrong
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Text("偏移：${String.format("%.1f", ui.lyricOffsetMs / 1000f)}s", color = palette.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).align(Alignment.CenterVertically))

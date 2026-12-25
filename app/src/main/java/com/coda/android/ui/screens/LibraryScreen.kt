@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.coda.android.AppRuntime
+import com.coda.android.CachedLibraryPlatformData
 import com.coda.android.core.model.Album
 import com.coda.android.core.model.Artist
 import com.coda.android.core.model.DetailRouteTarget
@@ -70,9 +71,14 @@ import com.coda.android.ui.components.CodaAsyncCover
 import com.coda.android.ui.components.CodaInputBox
 import com.coda.android.ui.components.CodaSearchBar
 import com.coda.android.ui.components.CodaSongRow
+import com.coda.android.ui.components.noRippleConsumeModifier
 import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun LibraryScreen(
@@ -105,26 +111,50 @@ fun LibraryScreen(
     var shareBusy by remember { mutableStateOf(false) }
     var newPlName by remember { mutableStateOf("") }
 
-    var platformPlaylists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    var platformAlbums by remember { mutableStateOf<List<Album>>(emptyList()) }
-    var followedArtists by remember { mutableStateOf<List<Artist>>(emptyList()) }
-    var cloudSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var platformPlaylists by remember { mutableStateOf(runtime.libraryCache.playlists) }
+    var platformAlbums by remember { mutableStateOf(runtime.libraryCache.albums) }
+    var followedArtists by remember { mutableStateOf(runtime.libraryCache.artists) }
+    var cloudSongs by remember { mutableStateOf(runtime.libraryCache.cloudSongs) }
 
-    LaunchedEffect(pluginVersion, accounts.size) {
-        val pls = mutableListOf<Playlist>()
-        val als = mutableListOf<Album>()
-        val ars = mutableListOf<Artist>()
-        val cls = mutableListOf<Song>()
-        for (p in runtime.pluginManager.getEnabledPlatforms()) {
-            runCatching { p.getUserPlaylists() }.onSuccess { pls.addAll(it) }
-            runCatching { p.getUserAlbums() }.onSuccess { als.addAll(it) }
-            runCatching { p.getFollowedArtists() }.onSuccess { ars.addAll(it) }
-            runCatching { p.getCloudSongs() }.onSuccess { cls.addAll(it) }
+    val libCacheKey = remember(pluginVersion, accounts) {
+        "$pluginVersion:${accounts.map { it.provider }.sorted().joinToString(",")}"
+    }
+
+    LaunchedEffect(libCacheKey) {
+        if (runtime.libraryCache.loadedKey == libCacheKey && libCacheKey.isNotBlank()) return@LaunchedEffect
+        val loggedInIds = accounts.map { it.provider }.toSet()
+        if (loggedInIds.isEmpty()) {
+            platformPlaylists = emptyList()
+            platformAlbums = emptyList()
+            followedArtists = emptyList()
+            cloudSongs = emptyList()
+            runtime.libraryCache = CachedLibraryPlatformData(loadedKey = libCacheKey)
+            return@LaunchedEffect
         }
-        platformPlaylists = pls
-        platformAlbums = als
-        followedArtists = ars
-        cloudSongs = cls
+        val targetPlatforms = runtime.pluginManager.getEnabledPlatforms().filter { it.sourceId in loggedInIds }
+        coroutineScope {
+            val plsDef = async {
+                targetPlatforms.map { p -> async { withTimeoutOrNull(4_500L) { runCatching { p.getUserPlaylists() }.getOrNull().orEmpty() }.orEmpty() } }.awaitAll().flatten()
+            }
+            val alsDef = async {
+                targetPlatforms.map { p -> async { withTimeoutOrNull(4_500L) { runCatching { p.getUserAlbums() }.getOrNull().orEmpty() }.orEmpty() } }.awaitAll().flatten()
+            }
+            val arsDef = async {
+                targetPlatforms.map { p -> async { withTimeoutOrNull(4_500L) { runCatching { p.getFollowedArtists() }.getOrNull().orEmpty() }.orEmpty() } }.awaitAll().flatten()
+            }
+            val clsDef = async {
+                targetPlatforms.map { p -> async { withTimeoutOrNull(4_500L) { runCatching { p.getCloudSongs() }.getOrNull().orEmpty() }.orEmpty() } }.awaitAll().flatten()
+            }
+            val pls = plsDef.await()
+            val als = alsDef.await()
+            val ars = arsDef.await()
+            val cls = clsDef.await()
+            platformPlaylists = pls
+            platformAlbums = als
+            followedArtists = ars
+            cloudSongs = cls
+            runtime.libraryCache = CachedLibraryPlatformData(pls, als, ars, cls, libCacheKey)
+        }
     }
 
     fun setSection(sec: String) {
@@ -383,7 +413,7 @@ fun LibraryScreen(
             enter = if (animEnabled) slideInHorizontally(tween(220)) { it } else slideInHorizontally(tween(0)) { 0 },
             exit = if (animEnabled) slideOutHorizontally(tween(200)) { it } else slideOutHorizontally(tween(0)) { 0 }
         ) {
-            Column(modifier = Modifier.fillMaxSize().background(palette.canvasBg).statusBarsPadding()) {
+            Column(modifier = Modifier.fillMaxSize().background(palette.canvasBg).then(noRippleConsumeModifier()).statusBarsPadding()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
