@@ -26,9 +26,9 @@ android {
 
     val releaseKeystoreFile = rootProject.file("keystore/coda-release.jks")
     val hasReleaseKeystore = releaseKeystoreFile.exists()
-    val releaseStorePassword = System.getenv("CODA_STORE_PASSWORD") ?: "coda_android_release_key"
-    val releaseKeyAlias = System.getenv("CODA_KEY_ALIAS") ?: "coda"
-    val releaseKeyPassword = System.getenv("CODA_KEY_PASSWORD") ?: "coda_android_release_key"
+    val releaseStorePassword = System.getenv("CODA_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "coda_android_release_key"
+    val releaseKeyAlias = System.getenv("CODA_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "coda"
+    val releaseKeyPassword = System.getenv("CODA_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "coda_android_release_key"
 
     signingConfigs {
         if (hasReleaseKeystore) {
