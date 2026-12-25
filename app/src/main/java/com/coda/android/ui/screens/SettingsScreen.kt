@@ -68,7 +68,9 @@ import com.coda.android.core.model.NavLayoutMode
 import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.plugins.PluginSourceIndexItem
 import com.coda.android.core.plugins.PluginUpdateCandidate
+import com.coda.android.core.plugins.RuntimeRunState
 import com.coda.android.core.plugins.extractUrlsFromMultilineText
+import com.coda.android.core.plugins.formatLxPlatformsSummary
 import com.coda.android.core.storage.CrashReporter
 import com.coda.android.ui.components.CenteredModalContainer
 import com.coda.android.ui.components.CodaAsyncCover
@@ -229,6 +231,8 @@ fun SettingsScreen(
 
     val installedPlugins = remember(pluginVersion) { runtime.pluginManager.getInstalledPlugins() }
     val lxScripts = remember(pluginVersion) { runtime.pluginManager.getLxScripts() }
+    val runningPlugins = remember(pluginVersion) { runtime.pluginManager.getRunningPluginCount() }
+    val runningLx = remember(pluginVersion) { runtime.pluginManager.getRunningLxCount() }
     val activePlatforms = remember(pluginVersion, priorityOrder) { runtime.pluginManager.getEnabledPlatforms() }
     val downloadMb = downloads.sumOf { it.sizeBytes } / (1024f * 1024f)
 
@@ -298,7 +302,7 @@ fun SettingsScreen(
                     }
                 }
                 item {
-                    SettingsMenuCard(Icons.Rounded.Extension, "插件与自定义音源", "平台插件 ${installedPlugins.size} 个 · 洛雪音源 ${lxScripts.size} 个") {
+                    SettingsMenuCard(Icons.Rounded.Extension, "插件与自定义音源", "平台插件 $runningPlugins/${installedPlugins.size} 运行中 · 洛雪音源 $runningLx/${lxScripts.size} 运行中") {
                         setMenu("plugins")
                     }
                 }
@@ -445,7 +449,7 @@ fun SettingsScreen(
                             item {
                                 SettingsSectionCard("一级导航栏顺序（第 1 项为启动默认页）") {
                                     Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text("按住右侧 ≡ 拖动重排，也可点 ↑/↓ 微调", color = palette.textSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                        Text("按住右侧 ≡ 拖动重排", color = palette.textSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
                                         Text("恢复默认", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { runtime.resetNavTabOrder() })
                                     }
                                     DraggableOrderColumn(
@@ -697,51 +701,148 @@ fun SettingsScreen(
                                 }
                             }
                             item {
-                                SettingsSectionCard("已安装平台插件 (${installedPlugins.size})") {
+                                SettingsSectionCard("已安装平台插件 ($runningPlugins/${installedPlugins.size} 运行中)") {
                                     if (installedPlugins.isEmpty()) Text("暂无已安装插件", color = palette.textMuted, fontSize = 12.sp)
                                     else installedPlugins.forEach { rec ->
-                                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("${rec.manifest.name} v${rec.manifest.version}", color = palette.textPrimary, fontSize = 13.sp)
-                                                Text("平台：${rec.manifest.sources.joinToString { it.id }}", color = palette.textSecondary, fontSize = 11.sp)
+                                        val st = runtime.pluginManager.getPluginStatus(rec)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 5.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(palette.surfaceElevated)
+                                                .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("${rec.manifest.name} v${rec.manifest.version}", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                                    val srcText = if (st.activeSources.isNotEmpty()) st.activeSources.joinToString(" · ") else rec.manifest.sources.joinToString(" · ") { it.id }
+                                                    Text("平台：$srcText", color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Switch(
+                                                    checked = rec.enabled,
+                                                    onCheckedChange = { on ->
+                                                        scope.launch {
+                                                            runCatching { runtime.pluginManager.setPluginEnabled(rec.manifest.id, on) }
+                                                                .onFailure { runtime.showToast("操作失败：${it.message}") }
+                                                        }
+                                                    },
+                                                    colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("卸载", color = palette.danger, fontSize = 12.sp, modifier = Modifier.clickable { runtime.pluginManager.removePlugin(rec.manifest.id) }.padding(6.dp))
                                             }
-                                            Switch(
-                                                checked = rec.enabled,
-                                                onCheckedChange = { on ->
-                                                    scope.launch {
-                                                        runCatching { runtime.pluginManager.setPluginEnabled(rec.manifest.id, on) }
-                                                            .onFailure { runtime.showToast("操作失败：${it.message}") }
-                                                    }
-                                                },
-                                                colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("卸载", color = palette.danger, fontSize = 12.sp, modifier = Modifier.clickable { runtime.pluginManager.removePlugin(rec.manifest.id) }.padding(6.dp))
+                                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                RuntimeStatusBadge(st.state, customErrorLabel = "激活失败")
+                                                Spacer(Modifier.weight(1f))
+                                                if (st.state == RuntimeRunState.ERROR) {
+                                                    Text(
+                                                        "重试",
+                                                        color = Color(0xFF64C7FF),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color(0xFF1B3444))
+                                                            .clickable {
+                                                                scope.launch {
+                                                                    runCatching {
+                                                                        runtime.pluginManager.reloadPlugin(rec.manifest.id)
+                                                                        runtime.showToast("${rec.manifest.name} 已重新激活")
+                                                                    }.onFailure { runtime.showToast("重试失败：${it.message}") }
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (st.lastError.isNotBlank()) {
+                                                Text("错误：${st.lastError}", color = Color(0xFFFF9F0A), fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                            }
                                         }
                                     }
                                 }
                             }
                             item {
-                                SettingsSectionCard("已导入洛雪音源 (${lxScripts.size})") {
+                                SettingsSectionCard("已导入洛雪音源 ($runningLx/${lxScripts.size} 运行中)") {
                                     if (lxScripts.isEmpty()) Text("暂无洛雪音源脚本", color = palette.textMuted, fontSize = 12.sp)
                                     else lxScripts.forEach { rec ->
-                                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("${rec.name} ${rec.version}", color = palette.textPrimary, fontSize = 13.sp)
-                                                Text(rec.author.ifBlank { "自定义音源" }, color = palette.textSecondary, fontSize = 11.sp)
+                                        val st = runtime.pluginManager.getLxStatus(rec)
+                                        val platSummary = formatLxPlatformsSummary(st.platforms)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 5.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(palette.surfaceElevated)
+                                                .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("${rec.name} ${rec.version}".trim(), color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(rec.author.ifBlank { "自定义音源" }, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Switch(
+                                                    checked = rec.enabled,
+                                                    onCheckedChange = { on ->
+                                                        scope.launch {
+                                                            runCatching { runtime.pluginManager.setLxEnabled(rec.id, on) }
+                                                                .onFailure { runtime.showToast("操作失败：${it.message}") }
+                                                        }
+                                                    },
+                                                    colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("删除", color = palette.danger, fontSize = 12.sp, modifier = Modifier.clickable { runtime.pluginManager.removeLxScript(rec.id) }.padding(6.dp))
                                             }
-                                            Switch(
-                                                checked = rec.enabled,
-                                                onCheckedChange = { on ->
-                                                    scope.launch {
-                                                        runCatching { runtime.pluginManager.setLxEnabled(rec.id, on) }
-                                                            .onFailure { runtime.showToast("操作失败：${it.message}") }
-                                                    }
-                                                },
-                                                colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("删除", color = palette.danger, fontSize = 12.sp, modifier = Modifier.clickable { runtime.pluginManager.removeLxScript(rec.id) }.padding(6.dp))
+                                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                RuntimeStatusBadge(st.state, customErrorLabel = "初始化失败")
+                                                if (st.lastResolveOk != null) {
+                                                    val ok = st.lastResolveOk == true
+                                                    Text(
+                                                        if (ok) "最近取链成功" else "最近取链失败",
+                                                        color = if (ok) Color(0xFF30D158) else Color(0xFFFF9F0A),
+                                                        fontSize = 10.sp,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(if (ok) Color(0xFF173322) else Color(0xFF362A18))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                Spacer(Modifier.weight(1f))
+                                                if (st.state == RuntimeRunState.ERROR) {
+                                                    Text(
+                                                        "重试",
+                                                        color = Color(0xFF64C7FF),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color(0xFF1B3444))
+                                                            .clickable {
+                                                                scope.launch {
+                                                                    runCatching {
+                                                                        runtime.pluginManager.reloadLxScript(rec.id)
+                                                                        runtime.showToast("${rec.name} 已重新初始化")
+                                                                    }.onFailure { runtime.showToast("重试失败：${it.message}") }
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (platSummary.isNotBlank()) {
+                                                Text("支持平台：$platSummary", color = palette.textSecondary, fontSize = 11.sp)
+                                            }
+                                            if (st.lastError.isNotBlank()) {
+                                                Text("错误：${st.lastError}", color = Color(0xFFFF9F0A), fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                            } else if (st.lastResolveOk == false && st.lastResolveMessage.isNotBlank()) {
+                                                Text("最近取链失败：${st.lastResolveMessage}", color = Color(0xFFFF9F0A), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
                                         }
                                     }
                                 }
@@ -997,6 +1098,27 @@ private fun ChoiceChip(label: String, selected: Boolean, modifier: Modifier = Mo
         contentAlignment = Alignment.Center
     ) {
         Text(label, color = if (selected) palette.accent else palette.textSecondary, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+    }
+}
+
+@Composable
+private fun RuntimeStatusBadge(state: RuntimeRunState, customErrorLabel: String = "初始化失败") {
+    val (label, fg, bg) = when (state) {
+        RuntimeRunState.RUNNING -> Triple("运行中", Color(0xFF30D158), Color(0xFF173322))
+        RuntimeRunState.INITIALIZING -> Triple("初始化中", Color(0xFF64C7FF), Color(0xFF1B3444))
+        RuntimeRunState.ERROR -> Triple(customErrorLabel, Color(0xFFFF6961), Color(0xFF4D1D22))
+        RuntimeRunState.DISABLED -> Triple("已停用", Color(0xFF8E8E93), Color(0xFF262630))
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(fg))
+        Text(label, color = fg, fontSize = 10.sp, fontWeight = FontWeight.Medium)
     }
 }
 

@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +64,7 @@ import com.coda.android.ui.components.CodaSongRow
 import com.coda.android.ui.components.DislikedSongsModal
 import com.coda.android.ui.components.TasteSettingsModal
 import com.coda.android.ui.theme.LocalCodaPalette
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -95,6 +97,8 @@ fun ForYouScreen(
     var loading by remember { mutableStateOf(false) }
     var showDislikedModal by remember { mutableStateOf(false) }
     var showTasteSettings by remember { mutableStateOf(false) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
+    var refreshGen by remember { mutableIntStateOf(0) }
 
     val loadedKey = remember(pluginVersion, tasteCfg) { "$pluginVersion:${tasteCfg.hashCode()}" }
 
@@ -136,12 +140,12 @@ fun ForYouScreen(
             }
         }
 
-        // 仅并发查询已登录平台的红心/歌单（4.5s 短超时），绝不扫未登录平台拖死推荐页
+        // 仅并发查询已登录平台的红心/歌单（7s 超时），绝不扫未登录平台拖死推荐页
         val authedSearchers = allSearchers.filter { it.sourceId in loggedInIds }
         if ((tasteCfg.includePlatformLiked || tasteCfg.dedupPlatformLiked) && authedSearchers.isNotEmpty()) {
             val likedBuckets = authedSearchers.filter { it.hasMember("library@1", "getLikedSongs") }.map { p ->
                 async {
-                    withTimeoutOrNull(4_500L) { runCatching { p.getLikedSongs() }.getOrNull().orEmpty() }.orEmpty()
+                    withTimeoutOrNull(7_000L) { runCatching { p.getLikedSongs() }.getOrNull().orEmpty() }.orEmpty()
                 }
             }.awaitAll()
             likedBuckets.flatten().forEach { s ->
@@ -157,14 +161,14 @@ fun ForYouScreen(
             val plResults = authedSearchers.filter { it.hasMember("library@1", "getUserPlaylists") }.map { p ->
                 async {
                     semAuth.withPermit {
-                        val pls = withTimeoutOrNull(4_500L) { runCatching { p.getUserPlaylists() }.getOrNull().orEmpty() }.orEmpty()
+                        val pls = withTimeoutOrNull(7_000L) { runCatching { p.getUserPlaylists() }.getOrNull().orEmpty() }.orEmpty()
                         pls.take(6).map { pl ->
                             async {
                                 val key = "${pl.provider.ifBlank { p.sourceId }}:${pl.id}"
                                 val wantSeed = isItemSelected(tasteCfg.platformPlaylistSeedMode, tasteCfg.selectedPlatformSeedPlaylistKeys, key)
                                 val wantDedup = isItemSelected(tasteCfg.platformPlaylistDedupMode, tasteCfg.selectedPlatformDedupPlaylistKeys, key)
                                 if (!wantSeed && !wantDedup) return@async Triple(pl.title, emptyList<Song>(), false to false)
-                                val tracks = withTimeoutOrNull(4_500L) { runCatching { p.getPlaylistDetail(pl).second }.getOrNull().orEmpty() }.orEmpty()
+                                val tracks = withTimeoutOrNull(7_000L) { runCatching { p.getPlaylistDetail(pl).second }.getOrNull().orEmpty() }.orEmpty()
                                 Triple(pl.title, tracks, wantSeed to wantDedup)
                             }
                         }.awaitAll()
@@ -212,7 +216,7 @@ fun ForYouScreen(
         val sJobs = songTasks.map { (p, seed, reason) ->
             async {
                 sem.withPermit {
-                    val found = withTimeoutOrNull(4_500L) {
+                    val found = withTimeoutOrNull(7_000L) {
                         runCatching { p.searchSongs(seed, 12) }.getOrNull().orEmpty()
                     }.orEmpty()
                     var addedAny = false
@@ -237,7 +241,7 @@ fun ForYouScreen(
             val p = recallSearchers[idx % recallSearchers.size]
             async {
                 sem.withPermit {
-                    val foundPls = withTimeoutOrNull(4_500L) {
+                    val foundPls = withTimeoutOrNull(7_000L) {
                         runCatching { p.searchPlaylists(seed, 4) }.getOrNull().orEmpty()
                     }.orEmpty()
                     for (pl in foundPls) {
@@ -255,19 +259,24 @@ fun ForYouScreen(
 
     fun refresh(force: Boolean = true) {
         if (!force && runtime.forYouCache.loadedKey == loadedKey && runtime.forYouCache.songs.isNotEmpty()) {
+            refreshJob?.cancel()
             recSongs = runtime.forYouCache.songs
             recPlaylists = runtime.forYouCache.playlists
+            loading = false
             return
         }
+        refreshJob?.cancel()
+        val gen = ++refreshGen
         loading = true
-        scope.launch {
+        refreshJob = scope.launch {
             val (s, p) = generateBatch { partSongs, partPls ->
-                if (partSongs.isNotEmpty()) {
+                if (gen == refreshGen && partSongs.isNotEmpty()) {
                     recSongs = partSongs
                     recPlaylists = partPls
                     loading = false
                 }
             }
+            if (gen != refreshGen) return@launch
             recSongs = s
             recPlaylists = p
             runtime.forYouCache = CachedForYouState(s, p, loadedKey)

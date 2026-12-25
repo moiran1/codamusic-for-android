@@ -5,9 +5,9 @@
 ## 1. 当前基线
 - **仓库**：https://github.com/moiran1/codamusic-for-android
 - **分支**：`main`
-- **当前版本**：`v0.4.1`（`versionCode: 40100`, `versionName: "0.4.1"`）
-- **代码基线提交**：`03b0ab2`（`v0.4.1` 交互与性能打磨 `9a80782` + 日韩文歌词判定修正 `03b0ab2`）
-- **签名状态**：已配置固定 Android Release 签名（GitHub Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`CODA_STORE_PASSWORD`、`CODA_KEY_ALIAS`、`CODA_KEY_PASSWORD`），装过固定签名 `v0.1.2` ~ `v0.4.0` 的设备可直接覆盖升级并保留全部数据。
+- **当前版本**：`v0.4.2`（`versionCode: 40200`, `versionName: "0.4.2"`）
+- **代码基线提交**：待 Push CI 验证后回填
+- **签名状态**：已配置固定 Android Release 签名（GitHub Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`CODA_STORE_PASSWORD`、`CODA_KEY_ALIAS`、`CODA_KEY_PASSWORD`），装过固定签名 `v0.1.2` ~ `v0.4.1` 的设备可直接覆盖升级并保留全部数据。
   - **证书公开指纹**：`SHA256: 8A:78:33:8D:3A:FC:2E:7B:A6:F1:4B:C6:E8:58:0C:21:9E:60:7D:D0:CD:94:E1:E8:FF:58:CA:D8:29:0F:A0:0D`
   - **本地备份路径**：`d:\antiwork\coda-android-keystore\coda-release.jks`（仓库外目录，请妥善留存；密码仅保存在同目录 `keystore-info.txt`，严禁入库或外传）。
 

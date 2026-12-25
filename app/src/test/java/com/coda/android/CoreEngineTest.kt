@@ -38,9 +38,14 @@ import com.coda.android.core.player.LyricClockAnchor
 import com.coda.android.core.player.LyricParser
 import com.coda.android.core.plugins.IncomingImportKind
 import com.coda.android.core.plugins.LxRuntime
+import com.coda.android.core.plugins.LxRuntimeStatusInfo
+import com.coda.android.core.plugins.LxSourceDecl
 import com.coda.android.core.plugins.PluginManifestValidator
+import com.coda.android.core.plugins.PluginRuntimeStatus
+import com.coda.android.core.plugins.RuntimeRunState
 import com.coda.android.core.plugins.classifyIncomingImport
 import com.coda.android.core.plugins.extractUrlsFromMultilineText
+import com.coda.android.core.plugins.formatLxPlatformsSummary
 import com.coda.android.core.plugins.normalizeBytesLike
 import com.coda.android.core.plugins.resolveNetTimeoutMs
 import org.json.JSONArray
@@ -360,5 +365,27 @@ class CoreEngineTest {
             TimedLyricLine(3000L, 6000L, "この空の向こうへ走り出す")
         )
         assertTrue(looksForeignLyrics(jpLines))
+    }
+
+    @Test
+    fun formatLxPlatformsSummary_andRuntimeStatusDefaults() {
+        assertEquals("", formatLxPlatformsSummary(emptyList()))
+        val summary = formatLxPlatformsSummary(
+            listOf(
+                LxSourceDecl("wy", "Netease", listOf("128k", "320k", "flac")),
+                LxSourceDecl("tx", "QQ", listOf("128k", "320k")),
+                LxSourceDecl("kg", "Kugou", emptyList()),
+                LxSourceDecl("custom", "自定义源", listOf("flac24bit"))
+            )
+        )
+        assertEquals("网易(flac) · QQ(320k) · 酷狗 · 自定义源(flac24bit)", summary)
+
+        val pStatus = PluginRuntimeStatus("demo", RuntimeRunState.RUNNING, listOf("netease"))
+        assertEquals(RuntimeRunState.RUNNING, pStatus.state)
+        assertEquals("", pStatus.lastError)
+
+        val lxStatus = LxRuntimeStatusInfo("lx1", RuntimeRunState.INITIALIZING)
+        assertEquals(RuntimeRunState.INITIALIZING, lxStatus.state)
+        assertEquals(null, lxStatus.lastResolveOk)
     }
 }

@@ -88,8 +88,15 @@
     },
 
     commitPreload: function (key) {
-      var list = preloadChunks[key] || [];
-      preloadCache[key] = list.join('');
+      var list = preloadChunks[key];
+      if (list && list.length > 0) {
+        preloadCache[key] = list.join('');
+      }
+      delete preloadChunks[key];
+      return 'OK';
+    },
+
+    clearPreloadChunks: function (key) {
       delete preloadChunks[key];
       return 'OK';
     },

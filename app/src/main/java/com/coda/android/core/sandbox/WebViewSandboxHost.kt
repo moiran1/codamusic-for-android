@@ -12,6 +12,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -46,6 +48,8 @@ class WebViewSandboxHost(private val appContext: Context) {
     private val bridges = ConcurrentHashMap<String, SandboxBridge>()
     private val cachedPreloads = ConcurrentHashMap.newKeySet<String>()
     private val slotCounter = AtomicInteger(1)
+    private val readyMutex = Mutex()
+    private val preloadMutex = Mutex()
 
     @Volatile
     private var webView: WebView? = null
@@ -125,35 +129,40 @@ class WebViewSandboxHost(private val appContext: Context) {
         if (webView != null && isPageFinished) {
             return
         }
-        val existingDef = readyDeferred
-        if (existingDef != null && existingDef.isCompleted && !existingDef.isCancelled) {
-            return
-        }
-        val def = if (existingDef == null || existingDef.isCancelled) {
-            CompletableDeferred<Unit>().also { readyDeferred = it }
-        } else {
-            existingDef
-        }
-        withContext(Dispatchers.Main) {
-            attachOrCreateWebView()
-        }
-        if (isPageFinished) {
-            def.complete(Unit)
-            return
-        }
-        // 兜底探测：防止极早阶段 onPageFinished 已触发但回调未命中
-        val probedOk = try {
-            evalHost("window.__coda_host__ ? window.__coda_host__.isReady() : 'NO'") == "OK"
-        } catch (_: Exception) {
-            false
-        }
-        if (probedOk) {
-            isPageFinished = true
-            def.complete(Unit)
-            return
-        }
-        withTimeout(15_000L) {
-            def.await()
+        readyMutex.withLock {
+            if (webView != null && isPageFinished) {
+                return
+            }
+            val existingDef = readyDeferred
+            if (existingDef != null && existingDef.isCompleted && !existingDef.isCancelled) {
+                return
+            }
+            val def = if (existingDef == null || existingDef.isCancelled) {
+                CompletableDeferred<Unit>().also { readyDeferred = it }
+            } else {
+                existingDef
+            }
+            withContext(Dispatchers.Main) {
+                attachOrCreateWebView()
+            }
+            if (isPageFinished) {
+                def.complete(Unit)
+                return
+            }
+            // 兜底探测：防止极早阶段 onPageFinished 已触发但回调未命中
+            val probedOk = try {
+                evalHost("window.__coda_host__ ? window.__coda_host__.isReady() : 'NO'") == "OK"
+            } catch (_: Exception) {
+                false
+            }
+            if (probedOk) {
+                isPageFinished = true
+                def.complete(Unit)
+                return
+            }
+            withTimeout(15_000L) {
+                def.await()
+            }
         }
     }
 
@@ -191,21 +200,29 @@ class WebViewSandboxHost(private val appContext: Context) {
 
     suspend fun ensurePreloadCached(cacheKey: String, script: String) {
         if (cacheKey in cachedPreloads) return
-        val keyJson = JSONObject.quote(cacheKey)
-        val hasRes = evalHost("window.__coda_host__.hasPreload($keyJson)")
-        if (hasRes == "YES") {
-            cachedPreloads.add(cacheKey)
-            return
+        preloadMutex.withLock {
+            if (cacheKey in cachedPreloads) return
+            val keyJson = JSONObject.quote(cacheKey)
+            val hasRes = evalHost("window.__coda_host__.hasPreload($keyJson)")
+            if (hasRes == "YES") {
+                cachedPreloads.add(cacheKey)
+                return
+            }
+            try {
+                var offset = 0
+                while (offset < script.length) {
+                    val end = minOf(offset + SCRIPT_CHUNK_SIZE, script.length)
+                    val chunk = script.substring(offset, end)
+                    checkHostOk("window.__coda_host__.pushPreloadChunk($keyJson, ${JSONObject.quote(chunk)})")
+                    offset = end
+                }
+                checkHostOk("window.__coda_host__.commitPreload($keyJson)")
+                cachedPreloads.add(cacheKey)
+            } catch (e: Exception) {
+                evalHostFireAndForget("window.__coda_host__.clearPreloadChunks($keyJson)")
+                throw e
+            }
         }
-        var offset = 0
-        while (offset < script.length) {
-            val end = minOf(offset + SCRIPT_CHUNK_SIZE, script.length)
-            val chunk = script.substring(offset, end)
-            checkHostOk("window.__coda_host__.pushPreloadChunk($keyJson, ${JSONObject.quote(chunk)})")
-            offset = end
-        }
-        checkHostOk("window.__coda_host__.commitPreload($keyJson)")
-        cachedPreloads.add(cacheKey)
     }
 
     fun createSandbox(prefix: String): JsSandbox = WebViewJsSandbox(this, prefix)

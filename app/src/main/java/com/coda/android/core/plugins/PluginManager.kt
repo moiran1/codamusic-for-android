@@ -17,9 +17,12 @@ import com.coda.android.core.net.OkHttpNetProvider
 import com.coda.android.core.player.PublicLyricFallback
 import com.coda.android.core.sandbox.WebViewSandboxHost
 import com.coda.android.core.storage.AppPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +35,41 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+
+enum class RuntimeRunState { RUNNING, INITIALIZING, ERROR, DISABLED }
+
+data class PluginRuntimeStatus(
+    val pluginId: String,
+    val state: RuntimeRunState,
+    val activeSources: List<String> = emptyList(),
+    val lastError: String = ""
+)
+
+data class LxRuntimeStatusInfo(
+    val scriptId: String,
+    val state: RuntimeRunState,
+    val platforms: List<LxSourceDecl> = emptyList(),
+    val lastError: String = "",
+    val lastResolveOk: Boolean? = null,
+    val lastResolveMessage: String = ""
+)
+
+fun formatLxPlatformsSummary(platforms: List<LxSourceDecl>): String {
+    if (platforms.isEmpty()) return ""
+    return platforms.joinToString(" · ") { decl ->
+        val label = when (decl.platform.lowercase()) {
+            "wy" -> "网易"
+            "tx" -> "QQ"
+            "kg" -> "酷狗"
+            "kw" -> "酷我"
+            "mg" -> "咪咕"
+            else -> decl.name.ifBlank { decl.platform }
+        }
+        val highest = decl.qualities.lastOrNull().orEmpty()
+        if (highest.isNotBlank()) "$label($highest)" else label
+    }
+}
 
 enum class IncomingImportKind { CODA_PLUGIN, LX_SCRIPT }
 
@@ -136,6 +174,9 @@ class PluginManager(
     private val pluginRuntimes = ConcurrentHashMap<String, PluginRuntime>()
     private val platforms = ConcurrentHashMap<String, ScriptPlatform>()
     private val lxRuntimes = ConcurrentHashMap<String, LxRuntime>()
+    private val pluginStatuses = ConcurrentHashMap<String, PluginRuntimeStatus>()
+    private val lxStatuses = ConcurrentHashMap<String, LxRuntimeStatusInfo>()
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lyricsCache = ConcurrentHashMap<String, LyricsData>()
     private val logEntries = CopyOnWriteArrayList<DiagnosticLogEntry>()
 
@@ -175,23 +216,99 @@ class PluginManager(
 
     fun getCachedLyrics(song: Song): LyricsData? = lyricsCache[song.stableKey]
 
+    fun getPluginStatus(rec: InstalledPluginRecord): PluginRuntimeStatus {
+        pluginStatuses[rec.manifest.id]?.let { return it }
+        return when {
+            !rec.enabled -> PluginRuntimeStatus(rec.manifest.id, RuntimeRunState.DISABLED)
+            pluginRuntimes.containsKey(rec.manifest.id) -> PluginRuntimeStatus(
+                rec.manifest.id,
+                RuntimeRunState.RUNNING,
+                pluginRuntimes[rec.manifest.id]?.listSourceIds().orEmpty()
+            )
+            else -> PluginRuntimeStatus(rec.manifest.id, RuntimeRunState.INITIALIZING)
+        }
+    }
+
+    fun getLxStatus(rec: LxScriptRecord): LxRuntimeStatusInfo {
+        lxStatuses[rec.id]?.let { return it }
+        return when {
+            !rec.enabled -> LxRuntimeStatusInfo(rec.id, RuntimeRunState.DISABLED)
+            lxRuntimes[rec.id]?.isReady == true -> LxRuntimeStatusInfo(
+                rec.id,
+                RuntimeRunState.RUNNING,
+                lxRuntimes[rec.id]?.getPlatforms().orEmpty()
+            )
+            else -> LxRuntimeStatusInfo(rec.id, RuntimeRunState.INITIALIZING)
+        }
+    }
+
+    fun getRunningPluginCount(): Int =
+        prefs.installedPlugins.count { getPluginStatus(it).state == RuntimeRunState.RUNNING }
+
+    fun getRunningLxCount(): Int =
+        prefs.lxScripts.count { getLxStatus(it).state == RuntimeRunState.RUNNING }
+
     suspend fun restoreAllAsync() = coroutineScope {
+        val allPlugins = prefs.installedPlugins
+        val allLx = prefs.lxScripts
+        allPlugins.forEach { rec ->
+            pluginStatuses[rec.manifest.id] = PluginRuntimeStatus(
+                pluginId = rec.manifest.id,
+                state = if (rec.enabled) RuntimeRunState.INITIALIZING else RuntimeRunState.DISABLED
+            )
+        }
+        allLx.forEach { rec ->
+            lxStatuses[rec.id] = LxRuntimeStatusInfo(
+                scriptId = rec.id,
+                state = if (rec.enabled) RuntimeRunState.INITIALIZING else RuntimeRunState.DISABLED
+            )
+        }
+        bumpVersion()
+
+        val enabledPlugins = allPlugins.filter { it.enabled }
+        val enabledLx = allLx.filter { it.enabled }
+
+        // 并发启动前仅预热一次 WebView 与公共预加载脚本，彻底杜绝并发写入竞态
+        if (enabledPlugins.isNotEmpty() || enabledLx.isNotEmpty()) {
+            runCatching { sandboxHost.ensureReady() }.onFailure { e ->
+                log("sandbox", "error", "沙箱预热失败：${e.message}")
+            }
+        }
+        if (enabledPlugins.isNotEmpty()) {
+            runCatching {
+                sandboxHost.ensurePreloadCached("plugin_preload", sandboxHost.pluginPreloadScript)
+            }.onFailure { e ->
+                log("sandbox", "error", "插件预加载脚本缓存失败：${e.message}")
+            }
+        }
+        if (enabledLx.isNotEmpty()) {
+            runCatching {
+                sandboxHost.ensurePreloadCached("lx_preload", sandboxHost.lxPreloadScript)
+            }.onFailure { e ->
+                log("sandbox", "error", "洛雪预加载脚本缓存失败：${e.message}")
+            }
+        }
+
+        val firstHomeNotified = AtomicBoolean(false)
         val sem = Semaphore(4)
-        val pluginJobs = prefs.installedPlugins.filter { it.enabled }.map { rec ->
+        val pluginJobs = enabledPlugins.map { rec ->
             async {
                 runCatching {
                     sem.withPermit { activatePluginRecord(rec) }
-                    bumpVersion()
+                    if (rec.manifest.sources.any { platforms[it.id]?.canHome() == true } &&
+                        firstHomeNotified.compareAndSet(false, true)
+                    ) {
+                        bumpVersion()
+                    }
                 }.onFailure { e ->
                     log(rec.manifest.id, "error", "恢复插件失败：${e.message}")
                 }
             }
         }
-        val lxJobs = prefs.lxScripts.filter { it.enabled }.map { rec ->
+        val lxJobs = enabledLx.map { rec ->
             async {
                 runCatching {
                     sem.withPermit { activateLxRecord(rec) }
-                    bumpVersion()
                 }.onFailure { e ->
                     log(rec.id, "error", "恢复洛雪音源失败：${e.message}")
                 }
@@ -203,52 +320,124 @@ class PluginManager(
 
     private suspend fun activatePluginRecord(rec: InstalledPluginRecord) {
         val file = File(rec.scriptPath)
-        if (!file.exists()) return
-        val script = file.readText(Charsets.UTF_8)
-        val localesFile = File(file.parentFile, "locales.json")
-        val locales = if (localesFile.exists()) localesFile.readText(Charsets.UTF_8) else "{}"
-        val rt = PluginRuntime(
-            context = context,
-            manifest = rec.manifest,
-            scriptSource = script,
-            localesJson = locales,
-            sandboxHost = sandboxHost,
-            netProvider = netProvider,
-            onLog = { pid, lv, msg -> log(pid, lv, msg) },
-            onToast = onToast,
-            onOpenWebSession = onOpenWebSession
+        if (!file.exists()) {
+            pluginStatuses[rec.manifest.id] = PluginRuntimeStatus(
+                pluginId = rec.manifest.id,
+                state = RuntimeRunState.ERROR,
+                lastError = "插件脚本文件缺失"
+            )
+            throw IllegalStateException("插件脚本文件缺失")
+        }
+        pluginStatuses[rec.manifest.id] = PluginRuntimeStatus(
+            pluginId = rec.manifest.id,
+            state = RuntimeRunState.INITIALIZING
         )
-        rt.activate()
-        pluginRuntimes.remove(rec.manifest.id)?.dispose()
-        pluginRuntimes[rec.manifest.id] = rt
-        for (s in rec.manifest.sources) {
-            val sp = ScriptPlatform(s.id, s.name.ifBlank { s.id }, rt)
-            platforms[s.id] = sp
-            // 冷启动恢复该平台登录会话凭证
-            val acc = prefs.accounts.firstOrNull { it.provider == s.id }
-            if (acc != null && acc.credentialsJson.isNotBlank() && sp.hasMember("auth@1", "restoreSession")) {
-                runCatching {
-                    val obj = JSONObject(acc.credentialsJson)
-                    val map = linkedMapOf<String, String>()
-                    for (k in obj.keys()) map[k] = obj.optString(k)
-                    sp.restoreSession(map)
-                }.onFailure { e ->
-                    log(s.id, "warn", "恢复登录态失败：${e.message}")
+        try {
+            val script = file.readText(Charsets.UTF_8)
+            val localesFile = File(file.parentFile, "locales.json")
+            val locales = if (localesFile.exists()) localesFile.readText(Charsets.UTF_8) else "{}"
+            val rt = PluginRuntime(
+                context = context,
+                manifest = rec.manifest,
+                scriptSource = script,
+                localesJson = locales,
+                sandboxHost = sandboxHost,
+                netProvider = netProvider,
+                onLog = { pid, lv, msg -> log(pid, lv, msg) },
+                onToast = onToast,
+                onOpenWebSession = onOpenWebSession
+            )
+            rt.activate()
+            pluginRuntimes.remove(rec.manifest.id)?.dispose()
+            pluginRuntimes[rec.manifest.id] = rt
+            val activeIds = mutableListOf<String>()
+            for (s in rec.manifest.sources) {
+                val sp = ScriptPlatform(s.id, s.name.ifBlank { s.id }, rt)
+                platforms[s.id] = sp
+                activeIds.add(s.id)
+                // 冷启动恢复该平台登录会话凭证改为后台异步执行，不阻塞插件激活与首屏加载
+                val acc = prefs.accounts.firstOrNull { it.provider == s.id }
+                if (acc != null && acc.credentialsJson.isNotBlank() && sp.hasMember("auth@1", "restoreSession")) {
+                    bgScope.launch {
+                        runCatching {
+                            val obj = JSONObject(acc.credentialsJson)
+                            val map = linkedMapOf<String, String>()
+                            for (k in obj.keys()) map[k] = obj.optString(k)
+                            sp.restoreSession(map)
+                        }.onFailure { e ->
+                            log(s.id, "warn", "恢复登录态失败：${e.message}")
+                        }
+                    }
                 }
             }
+            pluginStatuses[rec.manifest.id] = PluginRuntimeStatus(
+                pluginId = rec.manifest.id,
+                state = RuntimeRunState.RUNNING,
+                activeSources = activeIds
+            )
+            log(rec.manifest.id, "info", "已激活插件 ${rec.manifest.name} v${rec.manifest.version}")
+        } catch (e: Exception) {
+            pluginStatuses[rec.manifest.id] = PluginRuntimeStatus(
+                pluginId = rec.manifest.id,
+                state = RuntimeRunState.ERROR,
+                lastError = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            )
+            throw e
         }
-        log(rec.manifest.id, "info", "已激活插件 ${rec.manifest.name} v${rec.manifest.version}")
     }
 
     private suspend fun activateLxRecord(rec: LxScriptRecord) {
         val file = File(rec.scriptPath)
-        if (!file.exists()) return
-        val code = file.readText(Charsets.UTF_8)
-        val rt = LxRuntime(rec.id, code, sandboxHost, netProvider)
-        rt.initialize()
-        lxRuntimes.remove(rec.id)?.dispose()
-        lxRuntimes[rec.id] = rt
-        log(rec.id, "info", "已激活洛雪音源 ${rec.name} (${rt.getPlatforms().joinToString { it.platform }})")
+        if (!file.exists()) {
+            lxStatuses[rec.id] = LxRuntimeStatusInfo(
+                scriptId = rec.id,
+                state = RuntimeRunState.ERROR,
+                lastError = "洛雪脚本文件缺失"
+            )
+            throw IllegalStateException("洛雪脚本文件缺失")
+        }
+        val prev = lxStatuses[rec.id]
+        lxStatuses[rec.id] = LxRuntimeStatusInfo(
+            scriptId = rec.id,
+            state = RuntimeRunState.INITIALIZING,
+            lastResolveOk = prev?.lastResolveOk,
+            lastResolveMessage = prev?.lastResolveMessage.orEmpty()
+        )
+        try {
+            val code = file.readText(Charsets.UTF_8)
+            val rt = LxRuntime(rec.id, code, sandboxHost, netProvider)
+            rt.initialize()
+            lxRuntimes.remove(rec.id)?.dispose()
+            lxRuntimes[rec.id] = rt
+            val decls = rt.getPlatforms()
+            lxStatuses[rec.id] = LxRuntimeStatusInfo(
+                scriptId = rec.id,
+                state = RuntimeRunState.RUNNING,
+                platforms = decls,
+                lastResolveOk = prev?.lastResolveOk,
+                lastResolveMessage = prev?.lastResolveMessage.orEmpty()
+            )
+            log(rec.id, "info", "已激活洛雪音源 ${rec.name} (${decls.joinToString { it.platform }})")
+        } catch (e: Exception) {
+            lxStatuses[rec.id] = LxRuntimeStatusInfo(
+                scriptId = rec.id,
+                state = RuntimeRunState.ERROR,
+                lastError = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
+                lastResolveOk = prev?.lastResolveOk,
+                lastResolveMessage = prev?.lastResolveMessage.orEmpty()
+            )
+            throw e
+        }
+    }
+
+    private fun recordLxResolveStatus(scriptId: String, ok: Boolean, message: String = "") {
+        val cur = lxStatuses[scriptId] ?: LxRuntimeStatusInfo(
+            scriptId = scriptId,
+            state = if (lxRuntimes[scriptId]?.isReady == true) RuntimeRunState.RUNNING else RuntimeRunState.INITIALIZING,
+            platforms = lxRuntimes[scriptId]?.getPlatforms().orEmpty()
+        )
+        lxStatuses[scriptId] = cur.copy(lastResolveOk = ok, lastResolveMessage = message)
+        bumpVersion()
     }
 
     suspend fun installPluginFromBytes(bytes: ByteArray, sourceUrl: String = ""): InstalledPluginRecord {
@@ -372,6 +561,7 @@ class PluginManager(
         val rt = pluginRuntimes.remove(pluginId)
         rt?.listSourceIds()?.forEach { platforms.remove(it) }
         rt?.dispose()
+        pluginStatuses.remove(pluginId)
         prefs.installedPlugins = prefs.installedPlugins.filterNot { it.manifest.id == pluginId }
         File(pluginsDir, pluginId).deleteRecursively()
         bumpVersion()
@@ -384,13 +574,32 @@ class PluginManager(
         prefs.installedPlugins = list
         if (enabled) {
             val rec = list.firstOrNull { it.manifest.id == pluginId }
-            if (rec != null) activatePluginRecord(rec)
+            if (rec != null) {
+                try {
+                    activatePluginRecord(rec)
+                } finally {
+                    bumpVersion()
+                }
+                return
+            }
         } else {
             val rt = pluginRuntimes.remove(pluginId)
             rt?.listSourceIds()?.forEach { platforms.remove(it) }
             rt?.dispose()
+            pluginStatuses[pluginId] = PluginRuntimeStatus(pluginId, RuntimeRunState.DISABLED)
         }
         bumpVersion()
+    }
+
+    suspend fun reloadPlugin(pluginId: String) {
+        val rec = prefs.installedPlugins.firstOrNull { it.manifest.id == pluginId } ?: return
+        try {
+            pluginStatuses[pluginId] = PluginRuntimeStatus(pluginId, RuntimeRunState.INITIALIZING)
+            bumpVersion()
+            activatePluginRecord(rec)
+        } finally {
+            bumpVersion()
+        }
     }
 
     suspend fun setLxEnabled(scriptId: String, enabled: Boolean) {
@@ -400,11 +609,30 @@ class PluginManager(
         prefs.lxScripts = list
         if (enabled) {
             val rec = list.firstOrNull { it.id == scriptId }
-            if (rec != null) activateLxRecord(rec)
+            if (rec != null) {
+                try {
+                    activateLxRecord(rec)
+                } finally {
+                    bumpVersion()
+                }
+                return
+            }
         } else {
             lxRuntimes.remove(scriptId)?.dispose()
+            lxStatuses[scriptId] = LxRuntimeStatusInfo(scriptId, RuntimeRunState.DISABLED)
         }
         bumpVersion()
+    }
+
+    suspend fun reloadLxScript(scriptId: String) {
+        val rec = prefs.lxScripts.firstOrNull { it.id == scriptId } ?: return
+        try {
+            lxStatuses[scriptId] = LxRuntimeStatusInfo(scriptId, RuntimeRunState.INITIALIZING)
+            bumpVersion()
+            activateLxRecord(rec)
+        } finally {
+            bumpVersion()
+        }
     }
 
     suspend fun checkPluginUpdates(sourceUrls: List<String>): List<PluginUpdateCandidate> {
@@ -445,6 +673,7 @@ class PluginManager(
 
     fun removeLxScript(scriptId: String) {
         lxRuntimes.remove(scriptId)?.dispose()
+        lxStatuses.remove(scriptId)
         prefs.lxScripts = prefs.lxScripts.filterNot { it.id == scriptId }
         File(lxDir, "$scriptId.js").delete()
         bumpVersion()
@@ -490,11 +719,16 @@ class PluginManager(
                 val label = "LX:${lx.metadata.name.ifBlank { lx.id }}"
                 if (label in skipLabels) continue
                 if (lx.supportsPlatform(lxPlatform)) {
-                    val url = runCatching {
+                    val res = runCatching {
                         lx.getMusicUrl(lxPlatform, lxQuality, song.id, song.title, song.artistText, song.album?.name ?: "")
-                    }.getOrNull()
+                    }
+                    val url = res.getOrNull()
                     if (!url.isNullOrBlank()) {
+                        recordLxResolveStatus(lx.id, true)
                         return ResolvedAudioStream(url, emptyMap(), label, lxQuality)
+                    } else {
+                        val errMsg = res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "返回空链接"
+                        recordLxResolveStatus(lx.id, false, errMsg)
                     }
                 }
             }
@@ -506,8 +740,19 @@ class PluginManager(
         if (sourceId.startsWith("lx:")) {
             val id = sourceId.removePrefix("lx:")
             val lx = lxRuntimes[id] ?: return null
-            val url = lx.getMusicUrl(mapToLxPlatform(song.provider), mapToLxQuality(quality), song.id, song.title, song.artistText)
-            return ResolvedAudioStream(url, emptyMap(), "LX:${lx.metadata.name.ifBlank { lx.id }}", quality.apiValue)
+            return try {
+                val url = lx.getMusicUrl(mapToLxPlatform(song.provider), mapToLxQuality(quality), song.id, song.title, song.artistText)
+                if (url.isNotBlank()) {
+                    recordLxResolveStatus(lx.id, true)
+                    ResolvedAudioStream(url, emptyMap(), "LX:${lx.metadata.name.ifBlank { lx.id }}", quality.apiValue)
+                } else {
+                    recordLxResolveStatus(lx.id, false, "返回空链接")
+                    null
+                }
+            } catch (e: Exception) {
+                recordLxResolveStatus(lx.id, false, e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                throw e
+            }
         }
         return platforms[sourceId]?.getAudioUrl(song, quality)
     }

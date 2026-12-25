@@ -513,7 +513,7 @@ fun CodaInputBox(
 
 /**
  * 通用可拖拽排序列表（手势严格限定在右侧 ≡ 拖拽手柄上，绝不与外层 LazyColumn 滚动冲突）。
- * 同时支持轻触 ↑ / ↓ 兜底微调，带震动反馈与浮起高亮。
+ * 仅保留拖动排序，带震动反馈与浮起高亮。
  */
 @Composable
 fun <T> DraggableOrderColumn(
@@ -584,24 +584,12 @@ fun <T> DraggableOrderColumn(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
-                Text(
-                    "↑",
-                    color = if (idx > 0) palette.textSecondary else palette.textMuted.copy(alpha = 0.35f),
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable(enabled = idx > 0) { onMove(idx, idx - 1) }.padding(horizontal = 5.dp, vertical = 4.dp)
-                )
-                Text(
-                    "↓",
-                    color = if (idx < items.lastIndex) palette.textSecondary else palette.textMuted.copy(alpha = 0.35f),
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable(enabled = idx < items.lastIndex) { onMove(idx, idx + 1) }.padding(horizontal = 5.dp, vertical = 4.dp)
-                )
                 Icon(
                     imageVector = Icons.Rounded.DragHandle,
                     contentDescription = "拖动排序 ($itemKey)",
                     tint = if (isDragging) palette.accent else palette.textMuted,
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(32.dp)
                         .pointerInput(items.size, idx) {
                             detectVerticalDragGestures(
                                 onDragStart = {
