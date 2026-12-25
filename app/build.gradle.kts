@@ -15,8 +15,8 @@ android {
         applicationId = "com.coda.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = 10001
-        versionName = "0.1.1"
+        versionCode = 10002
+        versionName = "0.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

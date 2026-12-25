@@ -2,6 +2,18 @@
 
 本文件记录 `codamusic-for-android` 的所有版本变更。GitHub Actions 发布 Release 时会自动提取对应 `## [vX.Y.Z]` 章节作为说明。
 
+## [v0.1.2] - 2026-12-25
+
+针对鸿蒙 NEXT **卓易通容器** 文件隔离与精简选择器隐藏 `.js` 的问题，全面升级插件与洛雪音源导入方式。
+
+### 新增与优化
+- **升级本地选择器为 SAF `OpenDocument`**：`SettingsScreen` 选择 `.codaplugin` 与洛雪 `.js` 均从 `GetContent` 改为 `OpenDocument(arrayOf("*/*"))`，大幅改善精简文件选择器下的可见性，并将读取错误写入运行日志。
+- **洛雪自定义音源多方式导入**（完全绕开卓易通文件隔离）：
+  - **一键剪贴板导入**：自动识别剪贴板内容是 `http/https` 链接列表还是脚本源码并直接导入；
+  - **粘贴脚本源码弹窗**：居中弹窗（统一 `CenteredModalContainer` 样式），支持一键「填入剪贴板」与多行编辑导入；
+  - **URL 批量导入**：支持每行一个 `.js` 链接批量下载安装并汇总结果；自动清洗 UTF-8 BOM 并拦截空脚本。
+- **系统「打开方式 / 分享 → Coda」入口**：`AndroidManifest` 与 `MainActivity` 支持 `ACTION_VIEW` 与 `ACTION_SEND`，按 ZIP 魔数与扩展名自动识别 `.codaplugin` 插件或洛雪 `.js` 脚本并一键导入。
+
 ## [v0.1.1] - 2026-12-25
 
 修复真机安装 `.codaplugin` 插件必现的 15 秒激活超时问题，并一次性对齐多项插件运行时协议与网络稳定性。

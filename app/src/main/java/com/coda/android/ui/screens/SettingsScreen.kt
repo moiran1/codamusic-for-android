@@ -1,5 +1,7 @@
 package com.coda.android.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,6 +65,8 @@ import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.model.NavLayoutMode
 import com.coda.android.core.plugins.PluginSourceIndexItem
+import com.coda.android.core.plugins.extractUrlsFromMultilineText
+import com.coda.android.ui.components.CenteredModalContainer
 import com.coda.android.ui.components.LogsModal
 import com.coda.android.ui.theme.LocalCodaPalette
 import kotlinx.coroutines.launch
@@ -90,45 +94,89 @@ fun SettingsScreen(
     var showLogs by remember { mutableStateOf(false) }
     var indexUrl by remember { mutableStateOf("") }
     var pluginUrl by remember { mutableStateOf("") }
+    var lxUrlsText by remember { mutableStateOf("") }
+    var showLxPasteDialog by remember { mutableStateOf(false) }
+    var lxPasteCode by remember { mutableStateOf("") }
     var sourceItems by remember { mutableStateOf<List<PluginSourceIndexItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var installingUrl by remember { mutableStateOf("") }
+
+    fun readClipboardText(): String {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+        val clip = cm.primaryClip ?: return ""
+        if (clip.itemCount <= 0) return ""
+        return clip.getItemAt(0).coerceToText(context)?.toString()?.trim().orEmpty()
+    }
 
     fun setMenu(next: String) {
         activeMenu = next
         onSubPageChange(next != "root")
     }
 
-    val pluginFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    fun importLxUrls(rawUrls: List<String>, clearInputOnSuccess: Boolean = false) {
+        if (rawUrls.isEmpty()) {
+            runtime.showToast("未识别到有效的 http/https 链接")
+            return
+        }
+        scope.launch {
+            busy = true
+            var okCount = 0
+            var failCount = 0
+            for (u in rawUrls) {
+                val res = runCatching { runtime.pluginManager.installLxScriptFromUrl(u) }
+                if (res.isSuccess) okCount++ else failCount++
+            }
+            if (okCount > 0 && failCount == 0 && clearInputOnSuccess) {
+                lxUrlsText = ""
+            }
+            runtime.showToast(
+                if (failCount == 0) "已导入 $okCount 个洛雪音源"
+                else "导入完成：成功 $okCount，失败 $failCount（详情见运行日志）"
+            )
+            busy = false
+        }
+    }
+
+    val pluginFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             busy = true
             runCatching {
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalStateException("无法读取文件")
-                val rec = runtime.pluginManager.installPluginFromBytes(bytes)
+                val rec = runtime.pluginManager.installPluginFromBytes(bytes, sourceUrl = uri.toString())
                 runtime.showToast("已安装插件：${rec.manifest.name}")
-            }.onFailure { runtime.showToast("导入插件失败：${it.message}") }
+            }.onFailure {
+                runtime.pluginManager.log("import", "error", "导入插件失败 ($uri)：${it.message}")
+                runtime.showToast("导入插件失败：${it.message}")
+            }
             busy = false
         }
     }
 
-    val lxFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val lxFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             busy = true
             runCatching {
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: throw IllegalStateException("无法读取脚本")
-                val rec = runtime.pluginManager.installLxScript(text)
+                val rec = runtime.pluginManager.installLxScript(text, sourceUrl = uri.toString())
                 runtime.showToast("已导入洛雪音源：${rec.name}")
-            }.onFailure { runtime.showToast("导入洛雪脚本失败：${it.message}") }
+            }.onFailure {
+                runtime.pluginManager.log("import", "error", "导入洛雪脚本失败 ($uri)：${it.message}")
+                runtime.showToast("导入洛雪脚本失败：${it.message}")
+            }
             busy = false
         }
     }
 
-    BackHandler(enabled = showLogs || activeMenu != "root") {
-        if (showLogs) showLogs = false else setMenu("root")
+    BackHandler(enabled = showLogs || showLxPasteDialog || activeMenu != "root") {
+        when {
+            showLxPasteDialog -> showLxPasteDialog = false
+            showLogs -> showLogs = false
+            else -> setMenu("root")
+        }
     }
 
     val installedPlugins = remember(pluginVersion) { runtime.pluginManager.getInstalledPlugins() }
@@ -290,22 +338,13 @@ fun SettingsScreen(
                         "plugins" -> {
                             item {
                                 SettingsSectionCard("导入 .codaplugin 插件") {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        Button(
-                                            onClick = { pluginFilePicker.launch("*/*") },
-                                            enabled = !busy,
-                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) { Text("选择本地文件", fontSize = 13.sp) }
-                                        Button(
-                                            onClick = { lxFilePicker.launch("*/*") },
-                                            enabled = !busy,
-                                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.textPrimary),
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) { Text("导入洛雪 .js", fontSize = 13.sp) }
-                                    }
+                                    Button(
+                                        onClick = { pluginFilePicker.launch(arrayOf("*/*")) },
+                                        enabled = !busy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("选择本地 .codaplugin 文件", fontSize = 13.sp) }
                                     Spacer(Modifier.height(10.dp))
                                     OutlinedTextField(
                                         value = pluginUrl,
@@ -339,6 +378,82 @@ fun SettingsScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
                                     ) { Text("从直链下载安装", fontSize = 12.sp) }
+                                }
+                            }
+                            item {
+                                SettingsSectionCard("导入洛雪自定义音源 (.js)") {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = { lxFilePicker.launch(arrayOf("*/*")) },
+                                            enabled = !busy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("本地文件", fontSize = 12.sp) }
+                                        Button(
+                                            onClick = {
+                                                val text = readClipboardText()
+                                                if (text.isEmpty()) {
+                                                    runtime.showToast("剪贴板为空")
+                                                    return@Button
+                                                }
+                                                val urls = extractUrlsFromMultilineText(text)
+                                                val nonEmptyLines = text.lines().count { it.isNotBlank() }
+                                                if (urls.isNotEmpty() && urls.size == nonEmptyLines) {
+                                                    importLxUrls(urls)
+                                                } else {
+                                                    scope.launch {
+                                                        busy = true
+                                                        runCatching {
+                                                            val rec = runtime.pluginManager.installLxScript(text)
+                                                            runtime.showToast("已从剪贴板导入：${rec.name}")
+                                                        }.onFailure { runtime.showToast("剪贴板导入失败：${it.message}") }
+                                                        busy = false
+                                                    }
+                                                }
+                                            },
+                                            enabled = !busy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.accent),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("剪贴板导入", fontSize = 12.sp) }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Button(
+                                        onClick = { showLxPasteDialog = true },
+                                        enabled = !busy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.textPrimary),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("粘贴脚本源码导入", fontSize = 12.sp) }
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = lxUrlsText,
+                                        onValueChange = { lxUrlsText = it },
+                                        placeholder = { Text("输入洛雪音源 .js 链接（支持多个，每行一个）", color = palette.textMuted, fontSize = 12.sp) },
+                                        minLines = 2,
+                                        maxLines = 4,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedTextColor = palette.textPrimary,
+                                            unfocusedTextColor = palette.textPrimary,
+                                            focusedBorderColor = palette.accent,
+                                            unfocusedBorderColor = palette.hairlineStrong
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Button(
+                                        onClick = { importLxUrls(extractUrlsFromMultilineText(lxUrlsText), clearInputOnSuccess = true) },
+                                        enabled = !busy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.accent),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                    ) { Text("从 URL 批量导入", fontSize = 12.sp) }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "卓易通/鸿蒙用户若文件选择器看不到 .js，可直接用「剪贴板导入」「粘贴源码」或从文件管理分享到 Coda。",
+                                        color = palette.textMuted,
+                                        fontSize = 11.sp
+                                    )
                                 }
                             }
                             item {
@@ -535,6 +650,63 @@ fun SettingsScreen(
                 onClear = { runtime.pluginManager.clearLogs() },
                 onDismiss = { showLogs = false }
             )
+        }
+
+        if (showLxPasteDialog) {
+            CenteredModalContainer(
+                title = "粘贴洛雪音源源码",
+                onDismiss = { showLxPasteDialog = false }
+            ) {
+                OutlinedTextField(
+                    value = lxPasteCode,
+                    onValueChange = { lxPasteCode = it },
+                    placeholder = { Text("粘贴完整的洛雪 .js 音源脚本源码...", color = palette.textMuted, fontSize = 12.sp) },
+                    minLines = 6,
+                    maxLines = 12,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.hairlineStrong
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val clip = readClipboardText()
+                            if (clip.isEmpty()) runtime.showToast("剪贴板为空") else lxPasteCode = clip
+                        },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.textPrimary),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("填入剪贴板", fontSize = 12.sp) }
+                    Button(
+                        onClick = {
+                            val code = lxPasteCode.trim()
+                            if (code.isEmpty()) {
+                                runtime.showToast("请先粘贴脚本源码")
+                                return@Button
+                            }
+                            scope.launch {
+                                busy = true
+                                runCatching {
+                                    val rec = runtime.pluginManager.installLxScript(code)
+                                    runtime.showToast("已导入洛雪音源：${rec.name}")
+                                    lxPasteCode = ""
+                                    showLxPasteDialog = false
+                                }.onFailure { runtime.showToast("导入失败：${it.message}") }
+                                busy = false
+                            }
+                        },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("确认导入", fontSize = 12.sp) }
+                }
+            }
         }
     }
 }

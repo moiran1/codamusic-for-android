@@ -25,6 +25,26 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
+enum class IncomingImportKind { CODA_PLUGIN, LX_SCRIPT }
+
+internal fun classifyIncomingImport(fileName: String?, bytes: ByteArray): IncomingImportKind {
+    val hasZipMagic = bytes.size >= 4 &&
+        bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+        bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
+    val lowerName = (fileName ?: "").lowercase()
+    return if (hasZipMagic || lowerName.endsWith(".codaplugin") || lowerName.endsWith(".zip")) {
+        IncomingImportKind.CODA_PLUGIN
+    } else {
+        IncomingImportKind.LX_SCRIPT
+    }
+}
+
+internal fun extractUrlsFromMultilineText(raw: String): List<String> =
+    raw.lines()
+        .map { it.trim() }
+        .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+        .distinct()
+
 class PluginManager(
     private val context: Context,
     private val prefs: AppPreferences,
@@ -208,26 +228,50 @@ class PluginManager(
     }
 
     suspend fun installLxScript(code: String, fallbackName: String = "洛雪音源", sourceUrl: String = ""): LxScriptRecord {
-        val meta = LxRuntime.parseMetadata(code)
-        val id = "lx_${HostCrypto.encodeHex(HostCrypto.hash("md5", code.toByteArray(Charsets.UTF_8))).take(10)}"
-        val file = File(lxDir, "$id.js")
-        withContext(Dispatchers.IO) { file.writeText(code, Charsets.UTF_8) }
-        val rec = LxScriptRecord(
-            id = id,
-            name = meta.name.ifBlank { fallbackName },
-            version = meta.version,
-            author = meta.author,
-            description = meta.description,
-            scriptPath = file.absolutePath,
-            enabled = true,
-            sourceUrl = sourceUrl,
-            installedAt = System.currentTimeMillis()
-        )
-        val next = prefs.lxScripts.filterNot { it.id == id } + rec
-        prefs.lxScripts = next
-        activateLxRecord(rec)
-        bumpVersion()
-        return rec
+        val cleanCode = code.removePrefix("\uFEFF")
+        if (cleanCode.isBlank()) {
+            throw IllegalArgumentException("脚本内容为空")
+        }
+        return try {
+            val meta = LxRuntime.parseMetadata(cleanCode)
+            val id = "lx_${HostCrypto.encodeHex(HostCrypto.hash("md5", cleanCode.toByteArray(Charsets.UTF_8))).take(10)}"
+            val file = File(lxDir, "$id.js")
+            withContext(Dispatchers.IO) { file.writeText(cleanCode, Charsets.UTF_8) }
+            val rec = LxScriptRecord(
+                id = id,
+                name = meta.name.ifBlank { fallbackName },
+                version = meta.version,
+                author = meta.author,
+                description = meta.description,
+                scriptPath = file.absolutePath,
+                enabled = true,
+                sourceUrl = sourceUrl,
+                installedAt = System.currentTimeMillis()
+            )
+            val next = prefs.lxScripts.filterNot { it.id == id } + rec
+            prefs.lxScripts = next
+            activateLxRecord(rec)
+            bumpVersion()
+            rec
+        } catch (e: Exception) {
+            log("lx", "error", "导入/激活洛雪音源失败 ($fallbackName)：${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
+    }
+
+    suspend fun installLxScriptFromUrl(url: String): LxScriptRecord {
+        log("lx", "info", "开始下载洛雪音源：$url")
+        val res = fetchWithRetry(url = url, timeoutMs = 35_000L)
+        if (res.status !in 200..299) {
+            log("lx", "error", "下载洛雪音源 HTTP ${res.status}：$url")
+            throw IllegalStateException("下载洛雪音源失败：HTTP ${res.status}")
+        }
+        val text = res.bodyText ?: String(HostCrypto.decodeBase64(res.bodyBase64), Charsets.UTF_8)
+        val fallbackName = url.substringBefore('?').substringBefore('#')
+            .substringAfterLast('/')
+            .removeSuffix(".js")
+            .ifBlank { "洛雪音源" }
+        return installLxScript(text, fallbackName = fallbackName, sourceUrl = url)
     }
 
     fun removePlugin(pluginId: String) {

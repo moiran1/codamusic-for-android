@@ -1,5 +1,8 @@
 package com.coda.android
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -25,6 +28,7 @@ class MainActivity : ComponentActivity() {
 
         val runtime = (application as CodaApplication).runtime
         runtime.startRestore()
+        handleIncomingIntent(intent, runtime)
 
         setContent {
             val themeId by runtime.themeId.collectAsState()
@@ -43,6 +47,35 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                     MainShellScreen(runtime = runtime)
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val runtime = (application as CodaApplication).runtime
+        handleIncomingIntent(intent, runtime)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?, runtime: AppRuntime) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data?.let { runtime.importFromUri(it) }
+            }
+            Intent.ACTION_SEND -> {
+                val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (streamUri != null) {
+                    runtime.importFromUri(streamUri)
+                } else {
+                    intent.getStringExtra(Intent.EXTRA_TEXT)?.let { runtime.importFromSharedText(it) }
                 }
             }
         }

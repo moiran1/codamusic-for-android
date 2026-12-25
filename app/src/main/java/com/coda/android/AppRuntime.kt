@@ -2,7 +2,13 @@ package com.coda.android
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
+import com.coda.android.core.plugins.IncomingImportKind
+import com.coda.android.core.plugins.classifyIncomingImport
+import com.coda.android.core.plugins.extractUrlsFromMultilineText
+import kotlinx.coroutines.withContext
 import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.model.LocalPlaylist
@@ -184,6 +190,84 @@ class AppRuntime(context: Context) {
         prefs.pluginSources = next
         _pluginSources.value = next
     }
+
+    fun importFromUri(uri: Uri) {
+        scope.launch {
+            runCatching {
+                val (fileName, bytes) = withContext(Dispatchers.IO) {
+                    val name = queryDisplayName(uri)
+                    val data = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法打开所选文件")
+                    Pair(name, data)
+                }
+                when (classifyIncomingImport(fileName, bytes)) {
+                    IncomingImportKind.CODA_PLUGIN -> {
+                        val rec = pluginManager.installPluginFromBytes(bytes, sourceUrl = uri.toString())
+                        showToast("已安装插件：${rec.manifest.name}")
+                    }
+                    IncomingImportKind.LX_SCRIPT -> {
+                        val fallback = fileName?.substringBeforeLast('.')?.ifBlank { "洛雪音源" } ?: "洛雪音源"
+                        val rec = pluginManager.installLxScript(
+                            code = String(bytes, Charsets.UTF_8),
+                            fallbackName = fallback,
+                            sourceUrl = uri.toString()
+                        )
+                        showToast("已导入洛雪音源：${rec.name}")
+                    }
+                }
+            }.onFailure { e ->
+                pluginManager.log("import", "error", "外部文件导入失败 ($uri)：${e.javaClass.simpleName}: ${e.message}")
+                showToast("导入失败：${e.message}")
+            }
+        }
+    }
+
+    fun importFromSharedText(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+        scope.launch {
+            val urls = extractUrlsFromMultilineText(text)
+            if (urls.isNotEmpty()) {
+                var ok = 0
+                var fail = 0
+                for (u in urls) {
+                    val res = runCatching {
+                        val path = u.substringBefore('?').substringBefore('#').lowercase()
+                        if (path.endsWith(".codaplugin") || path.endsWith(".zip")) {
+                            pluginManager.installPluginFromUrl(u)
+                        } else {
+                            pluginManager.installLxScriptFromUrl(u)
+                        }
+                    }
+                    if (res.isSuccess) ok++ else {
+                        fail++
+                        pluginManager.log("import", "error", "分享链接导入失败 ($u)：${res.exceptionOrNull()?.message}")
+                    }
+                }
+                showToast(if (fail == 0) "已从链接导入 $ok 项" else "导入完成：成功 $ok，失败 $fail")
+                return@launch
+            }
+            val looksLikeJs = text.length > 40 && (
+                text.contains("lx") || text.contains("EVENT_NAMES") ||
+                    text.contains("@name") || text.contains("function")
+                )
+            if (looksLikeJs) {
+                runCatching {
+                    val rec = pluginManager.installLxScript(text)
+                    showToast("已导入洛雪音源：${rec.name}")
+                }.onFailure { e ->
+                    pluginManager.log("import", "error", "分享脚本导入失败：${e.message}")
+                    showToast("导入失败：${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
 
     fun moveTab(index: Int, delta: Int) {
         val list = _navTabOrder.value.toMutableList()

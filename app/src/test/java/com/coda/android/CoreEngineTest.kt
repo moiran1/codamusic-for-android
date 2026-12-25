@@ -8,8 +8,11 @@ import com.coda.android.core.model.LyricsData
 import com.coda.android.core.player.LyricClock
 import com.coda.android.core.player.LyricClockAnchor
 import com.coda.android.core.player.LyricParser
+import com.coda.android.core.plugins.IncomingImportKind
 import com.coda.android.core.plugins.LxRuntime
 import com.coda.android.core.plugins.PluginManifestValidator
+import com.coda.android.core.plugins.classifyIncomingImport
+import com.coda.android.core.plugins.extractUrlsFromMultilineText
 import com.coda.android.core.plugins.normalizeBytesLike
 import com.coda.android.core.plugins.resolveNetTimeoutMs
 import org.json.JSONArray
@@ -160,5 +163,32 @@ class CoreEngineTest {
         assertEquals("插件B", objItems[0].name)
         assertEquals("https://example.com/b.codaplugin", objItems[0].url)
         assertEquals("描述B", objItems[0].description)
+    }
+
+    @Test
+    fun classifyIncomingImport_detectsPluginZipAndLxScript() {
+        val zipBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x00, 0x00)
+        assertEquals(IncomingImportKind.CODA_PLUGIN, classifyIncomingImport("source.bin", zipBytes))
+        assertEquals(IncomingImportKind.CODA_PLUGIN, classifyIncomingImport("demo.codaplugin", "text".toByteArray()))
+        assertEquals(IncomingImportKind.CODA_PLUGIN, classifyIncomingImport("bundle.ZIP", ByteArray(0)))
+        assertEquals(IncomingImportKind.LX_SCRIPT, classifyIncomingImport("music.js", "/* @name demo */".toByteArray()))
+        assertEquals(IncomingImportKind.LX_SCRIPT, classifyIncomingImport("music.txt", "globalThis.lx".toByteArray()))
+        assertEquals(IncomingImportKind.LX_SCRIPT, classifyIncomingImport(null, "globalThis.lx".toByteArray()))
+    }
+
+    @Test
+    fun extractUrlsFromMultilineText_filtersAndDeduplicates() {
+        val raw = """
+            # 注释行
+            https://example.com/a.js
+
+            http://example.com/b.js
+            https://example.com/a.js
+            非链接文本
+        """.trimIndent()
+        assertEquals(
+            listOf("https://example.com/a.js", "http://example.com/b.js"),
+            extractUrlsFromMultilineText(raw)
+        )
     }
 }
