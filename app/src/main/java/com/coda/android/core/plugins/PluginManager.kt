@@ -105,18 +105,21 @@ internal fun resolveCrossPlatformMatch(target: Song, candidates: List<Song>): So
  */
 internal fun looksForeignLyrics(lines: List<TimedLyricLine>): Boolean {
     var hanCount = 0
-    var foreignCount = 0
+    var latinCount = 0
+    var kanaHangulCount = 0
     for (line in lines.take(40)) {
         for (ch in line.text) {
             when {
                 ch.code in 0x4E00..0x9FFF -> hanCount++
-                ch in 'a'..'z' || ch in 'A'..'Z' -> foreignCount++
-                ch.code in 0x3040..0x30FF || ch.code in 0xAC00..0xD7AF -> foreignCount++
+                ch in 'a'..'z' || ch in 'A'..'Z' -> latinCount++
+                ch.code in 0x3040..0x30FF || ch.code in 0xAC00..0xD7AF -> kanaHangulCount++
             }
         }
     }
-    val total = hanCount + foreignCount
-    return foreignCount >= 12 && total > 0 && hanCount.toFloat() / total.toFloat() < 0.25f
+    // 只要包含足够日文假名或韩文谚文，直接判定为外文（兼容日文汉字占比偏高的情况）
+    if (kanaHangulCount >= 4) return true
+    val total = hanCount + latinCount
+    return latinCount >= 12 && total > 0 && hanCount.toFloat() / total.toFloat() < 0.25f
 }
 
 class PluginManager(
