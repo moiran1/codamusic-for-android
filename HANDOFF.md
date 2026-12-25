@@ -7,16 +7,18 @@
 - **分支**：`main`
 - **当前版本**：`v0.1.2`（`versionCode: 10002`, `versionName: "0.1.2"`）
 - **代码基线提交**：`fe5d7ba`（升级 SAF `OpenDocument`、洛雪音源剪贴板/源码/URL 批量导入、系统「打开方式/分享 → Coda」入口）
-- **状态**：`v0.1.2` 签名 APK 已构建并发布，Push CI 与 Release CI 均通过。
+- **签名状态**：已配置固定 Android Release 签名（GitHub Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`CODA_STORE_PASSWORD`、`CODA_KEY_ALIAS`、`CODA_KEY_PASSWORD`），后续版本可直接覆盖安装保留数据。
+  - **证书公开指纹**：`SHA256: 8A:78:33:8D:3A:FC:2E:7B:A6:F1:4B:C6:E8:58:0C:21:9E:60:7D:D0:CD:94:E1:E8:FF:58:CA:D8:29:0F:A0:0D`
+  - **本地备份路径**：`d:\antiwork\coda-android-keystore\coda-release.jks`（仓库外目录，请妥善留存；密码仅保存在同目录 `keystore-info.txt`，严禁入库或外传）。
 
 ## 2. CI 与发布记录
 - **Push CI (`fe5d7ba`)**：Run [`51788473516`](https://github.com/moiran1/codamusic-for-android/actions/runs/51788473516) — `success`（`JVM Unit Tests` 1m20s，`Build Signed Release APK` 2m18s）。
-- **Release CI (`v0.1.2`)**：Run [`51788983120`](https://github.com/moiran1/codamusic-for-android/actions/runs/51788983120) — 已上传签名 APK 至 GitHub Release。
+- **Release CI (`v0.1.2` 固定签名重构建)**：Run [`51790714739`](https://github.com/moiran1/codamusic-for-android/actions/runs/51790714739) — `success`。
 - **Release 页面**：https://github.com/moiran1/codamusic-for-android/releases/tag/v0.1.2
-- **APK 产物**：`codamusic-for-android.apk`（`49,967,940` 字节 / 约 47.7 MB，`sha256:d19c0d7c38544681fe6d6348b2d2d149051a749356509e82553a8dd7dfbd1299`）。
+- **APK 产物**：`codamusic-for-android.apk`（`49,967,940` 字节 / 约 47.7 MB，`sha256:18f932b3b8011eda5ce6d91c5e6e2ab6f00a37f5e6f6e5662b5dd012e4855f32`，已使用固定密钥签名）。
 - **历史版本**：
-  - `v0.1.1`（`c6d35df`）：https://github.com/moiran1/codamusic-for-android/releases/tag/v0.1.1（`49,918,508` 字节）
-  - `v0.1.0`（`41e7952`）：https://github.com/moiran1/codamusic-for-android/releases/tag/v0.1.0（`49,902,128` 字节）
+  - `v0.1.1`（`c6d35df`）：https://github.com/moiran1/codamusic-for-android/releases/tag/v0.1.1（临时签名，`49,918,508` 字节）
+  - `v0.1.0`（`41e7952`）：https://github.com/moiran1/codamusic-for-android/releases/tag/v0.1.0（临时签名，`49,902,128` 字节）
 
 ## 3. 本轮变更（v0.1.2）
 - **本地选择器升级**：`SettingsScreen` 选择 `.codaplugin` 与洛雪 `.js` 均从 `GetContent` 改为 SAF `OpenDocument(arrayOf("*/*"))`，并将读取异常记入运行日志。
@@ -32,4 +34,3 @@
 - 离线下载管理（真·落盘文件管理、断点续传、空间统计与导入导出）。
 - 为你推荐漫游续播与更细粒度数据源/歌单筛选同步。
 - 桌面小组件（Widget）、系统通知样式细化与更多平板横竖屏边距精修。
-- 正式签名 Keystore Secrets 配置（`ANDROID_KEYSTORE_BASE64`、`CODA_STORE_PASSWORD`、`CODA_KEY_ALIAS`、`CODA_KEY_PASSWORD`）以支持长期无缝覆盖安装升级。
