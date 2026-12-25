@@ -9,12 +9,20 @@ import com.coda.android.core.model.Artist
 import com.coda.android.core.model.ArtistCredit
 import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.model.LyricsData
+import com.coda.android.core.model.PlatformPlayRankItem
 import com.coda.android.core.model.Playlist
 import com.coda.android.core.model.Song
 import com.coda.android.core.model.SongComment
 import com.coda.android.core.player.LyricParser
 import org.json.JSONArray
 import org.json.JSONObject
+
+data class QrChannelInfo(val id: String, val name: String, val prompt: String = "")
+data class QrCreateResult(val key: String, val url: String = "", val imageBase64: String = "", val prompt: String = "")
+data class QrCheckResult(val status: String, val credentials: Map<String, String>? = null, val nickname: String? = null, val message: String? = null)
+data class AuthSessionResult(val credentials: Map<String, String>, val nickname: String? = null)
+data class UserProfile(val userId: String, val nickname: String? = null, val avatarUrl: String? = null, val vipType: Int? = null)
+data class MembershipInfo(val name: String = "", val isMember: Boolean = false, val profile: UserProfile? = null)
 
 data class ResolvedAudioStream(
     val url: String,
@@ -42,7 +50,10 @@ class ScriptPlatform(
     }
 
     fun canSearch(): Boolean = hasMember("search@1", "searchSongs")
-    fun canLogin(): Boolean = hasMember("auth@1", "login") || hasMember("auth@1", "webLogin")
+    fun canLogin(): Boolean = hasMember("auth@1", "createQr") ||
+        hasMember("auth@1", "sendSmsCode") ||
+        hasMember("auth@1", "webLogin") ||
+        hasMember("auth@1", "login")
     fun canHome(): Boolean = hasMember("coda.home@1", "getHomeFeed") ||
         hasMember("recommendations@1", "getRecommendedCollections") ||
         hasMember("recommendations@1", "getDailySongs") ||
@@ -169,24 +180,42 @@ class ScriptPlatform(
         return HomeFeedData(playlists, songs)
     }
 
-    suspend fun searchSongs(keyword: String, limit: Int = 30): List<Song> {
+    suspend fun searchSongs(keyword: String, limit: Int = 30, offset: Int = 0): List<Song> {
         if (!hasMember("search@1", "searchSongs")) return emptyList()
-        return parseSongs(callArr("search@1", "searchSongs", JSONArray().put(keyword).put(limit).put(0)))
+        return parseSongs(callArr("search@1", "searchSongs", JSONArray().put(keyword).put(limit).put(offset)))
     }
 
-    suspend fun searchPlaylists(keyword: String, limit: Int = 20): List<Playlist> {
+    suspend fun searchPlaylists(keyword: String, limit: Int = 20, offset: Int = 0): List<Playlist> {
         if (!hasMember("search@1", "searchPlaylists")) return emptyList()
-        return parsePlaylists(callArr("search@1", "searchPlaylists", JSONArray().put(keyword).put(limit).put(0)))
+        return parsePlaylists(callArr("search@1", "searchPlaylists", JSONArray().put(keyword).put(limit).put(offset)))
     }
 
-    suspend fun searchAlbums(keyword: String, limit: Int = 20): List<Album> {
+    suspend fun searchAlbums(keyword: String, limit: Int = 20, offset: Int = 0): List<Album> {
         if (!hasMember("search@1", "searchAlbums")) return emptyList()
-        return parseAlbums(callArr("search@1", "searchAlbums", JSONArray().put(keyword).put(limit).put(0)))
+        return parseAlbums(callArr("search@1", "searchAlbums", JSONArray().put(keyword).put(limit).put(offset)))
     }
 
-    suspend fun searchArtists(keyword: String, limit: Int = 20): List<Artist> {
+    suspend fun searchArtists(keyword: String, limit: Int = 20, offset: Int = 0): List<Artist> {
         if (!hasMember("search@1", "searchArtists")) return emptyList()
-        return parseArtistsList(callArr("search@1", "searchArtists", JSONArray().put(keyword).put(limit).put(0)))
+        return parseArtistsList(callArr("search@1", "searchArtists", JSONArray().put(keyword).put(limit).put(offset)))
+    }
+
+    suspend fun searchSuggest(keyword: String): List<String> {
+        val member = when {
+            hasMember("search@1", "suggest") -> "suggest"
+            hasMember("search@1", "getSuggestions") -> "getSuggestions"
+            hasMember("search@1", "searchSuggest") -> "searchSuggest"
+            else -> return emptyList()
+        }
+        val arr = callArr("search@1", member, JSONArray().put(keyword)) ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            when (val item = arr.opt(i)) {
+                is String -> item.trim().takeIf(String::isNotEmpty)?.let(out::add)
+                is JSONObject -> item.optString("keyword").ifBlank { item.optString("text") }.trim().takeIf(String::isNotEmpty)?.let(out::add)
+            }
+        }
+        return out.distinct().take(10)
     }
 
     suspend fun getPlaylistDetail(playlist: Playlist): Pair<Playlist?, List<Song>> {
@@ -392,19 +421,210 @@ class ScriptPlatform(
         return Pair(hot, latest)
     }
 
-    suspend fun startWebLogin(): AccountRecord? {
+    suspend fun getExploreCategories(): List<String> {
+        val member = when {
+            hasMember("explore@1", "getCategories") -> "getCategories"
+            hasMember("coda.browse@1", "getPlaylistCategories") -> "getPlaylistCategories"
+            else -> return emptyList()
+        }
+        val cap = if (hasMember("explore@1", "getCategories")) "explore@1" else "coda.browse@1"
+        val arr = callArr(cap, member) ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            when (val item = arr.opt(i)) {
+                is String -> item.trim().takeIf(String::isNotEmpty)?.let(out::add)
+                is JSONObject -> item.optString("name").ifBlank { item.optString("title") }.trim().takeIf(String::isNotEmpty)?.let(out::add)
+            }
+        }
+        return out.distinct().take(20)
+    }
+
+    suspend fun getCategoryPlaylists(category: String, limit: Int = 12, offset: Int = 0): List<Playlist> {
+        val (cap, member) = when {
+            hasMember("explore@1", "getPlaylists") -> "explore@1" to "getPlaylists"
+            hasMember("coda.browse@1", "getPlaylistsByCategory") -> "coda.browse@1" to "getPlaylistsByCategory"
+            else -> return emptyList()
+        }
+        return parsePlaylists(callArr(cap, member, JSONArray().put(category).put(limit).put(offset)))
+    }
+
+    suspend fun getPlatformPlayRank(week: Boolean): List<PlatformPlayRankItem> {
+        val type = if (week) "week" else "all"
+        val arr = when {
+            hasMember("coda.stats@1", "getUserPlayRank") ->
+                callArr("coda.stats@1", "getUserPlayRank", JSONArray().put(type))
+            hasMember("stats@1", "getPlayRecord") ->
+                callArr("stats@1", "getPlayRecord", JSONArray().put(if (week) 1 else 0))
+            else -> null
+        } ?: return emptyList()
+        val out = mutableListOf<PlatformPlayRankItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sObj = o.optJSONObject("song") ?: o
+            val song = parseSingleSong(sObj) ?: continue
+            out.add(
+                PlatformPlayRankItem(
+                    song = song,
+                    playCount = o.optInt("playCount", o.optInt("count", 0)),
+                    score = o.optInt("score", 0)
+                )
+            )
+        }
+        return out
+    }
+
+    suspend fun getCloudSongs(limit: Int = 50, offset: Int = 0): List<Song> {
+        val arr = when {
+            hasMember("library@1", "getCloudSongs") -> callArr("library@1", "getCloudSongs", JSONArray().put(limit).put(offset))
+            hasMember("coda.cloud@1", "getCloudTracks") -> callArr("coda.cloud@1", "getCloudTracks", JSONArray().put(limit).put(offset))
+            else -> null
+        } ?: return emptyList()
+        return parseSongs(arr)
+    }
+
+    suspend fun subscribePlaylist(playlist: Playlist, subscribe: Boolean): Boolean {
+        val member = if (subscribe) "subscribePlaylist" else "unsubscribePlaylist"
+        val cap = when {
+            hasMember("library@1", member) -> "library@1"
+            else -> return false
+        }
+        runtime.invokeMember(sourceId, cap, member, JSONArray().put(JSONObject().put("id", playlist.id).put("title", playlist.title)))
+        return true
+    }
+
+    suspend fun subscribeAlbum(album: Album, subscribe: Boolean): Boolean {
+        val member = if (subscribe) "subscribeAlbum" else "unsubscribeAlbum"
+        if (!hasMember("library@1", member)) return false
+        runtime.invokeMember(sourceId, "library@1", member, JSONArray().put(JSONObject().put("id", album.id).put("title", album.title)))
+        return true
+    }
+
+    suspend fun followArtist(artist: Artist, follow: Boolean): Boolean {
+        val member = if (follow) "followArtist" else "unfollowArtist"
+        if (!hasMember("library@1", member)) return false
+        runtime.invokeMember(sourceId, "library@1", member, JSONArray().put(JSONObject().put("id", artist.id).put("name", artist.name)))
+        return true
+    }
+
+    fun getQrChannels(): List<QrChannelInfo> {
+        val info = runtime.getRegisteredSource(sourceId) ?: return emptyList()
+        val raw = info.valuesJsonMap["auth@1"] ?: return emptyList()
+        return runCatching {
+            val arr = JSONObject(raw).optJSONArray("qrChannels") ?: return emptyList()
+            val out = mutableListOf<QrChannelInfo>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                val name = o.optString("name")
+                if (id.isNotBlank() && name.isNotBlank()) {
+                    out.add(QrChannelInfo(id, name, o.optString("prompt")))
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun jsonObjToStringMap(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val out = linkedMapOf<String, String>()
+        for (k in obj.keys()) out[k] = obj.optString(k)
+        return out
+    }
+
+    private fun stringMapToJson(map: Map<String, String>): JSONObject =
+        JSONObject().apply { map.forEach { (k, v) -> put(k, v) } }
+
+    suspend fun createQr(channel: String? = null): QrCreateResult {
+        val args = if (!channel.isNullOrBlank()) JSONArray().put(channel) else JSONArray()
+        val obj = callObj("auth@1", "createQr", args) ?: throw IllegalStateException("未返回二维码数据")
+        return QrCreateResult(
+            key = obj.optString("key"),
+            url = obj.optString("url"),
+            imageBase64 = obj.optString("imageBase64"),
+            prompt = obj.optString("prompt")
+        )
+    }
+
+    suspend fun checkLogin(key: String): QrCheckResult {
+        val obj = callObj("auth@1", "checkLogin", JSONArray().put(key)) ?: return QrCheckResult("error", message = "空响应")
+        val creds = obj.optJSONObject("credentials")?.let(::jsonObjToStringMap)
+        return QrCheckResult(
+            status = obj.optString("status", "error"),
+            credentials = creds,
+            nickname = obj.optString("nickname").takeIf(String::isNotBlank),
+            message = obj.optString("message").takeIf(String::isNotBlank)
+        )
+    }
+
+    suspend fun sendSmsCode(phone: String, countryCode: String = "86") {
+        val req = JSONObject().put("phone", phone).put("countryCode", countryCode)
+        runtime.invokeMember(sourceId, "auth@1", "sendSmsCode", JSONArray().put(req))
+    }
+
+    suspend fun smsLogin(phone: String, countryCode: String, code: String): AuthSessionResult {
+        val req = JSONObject().put("phone", phone).put("countryCode", countryCode).put("code", code)
+        val obj = callObj("auth@1", "smsLogin", JSONArray().put(req)) ?: throw IllegalStateException("短信登录返回为空")
+        return AuthSessionResult(jsonObjToStringMap(obj.optJSONObject("credentials")), obj.optString("nickname").takeIf(String::isNotBlank))
+    }
+
+    suspend fun webLogin(): AuthSessionResult {
         val member = when {
             hasMember("auth@1", "webLogin") -> "webLogin"
             hasMember("auth@1", "login") -> "login"
-            else -> return null
+            else -> throw IllegalStateException("不支持网页登录")
         }
-        val obj = callObj("auth@1", member) ?: return null
-        val nick = obj.optString("nickname").ifBlank { obj.optString("name", displayName) }
+        val raw = runtime.invokeMember(sourceId, "auth@1", member, JSONArray(), timeoutMs = 120_000L).trim()
+        if (raw.isEmpty() || raw == "null") throw IllegalStateException("网页登录已取消")
+        val obj = JSONObject(raw)
+        val creds = obj.optJSONObject("credentials")?.let(::jsonObjToStringMap) ?: emptyMap()
+        val nick = obj.optString("nickname").ifBlank { obj.optString("name") }.takeIf(String::isNotBlank)
+        return AuthSessionResult(creds, nick)
+    }
+
+    suspend fun restoreSession(credentials: Map<String, String>) {
+        if (!hasMember("auth@1", "restoreSession")) return
+        runtime.invokeMember(sourceId, "auth@1", "restoreSession", JSONArray().put(stringMapToJson(credentials)))
+    }
+
+    suspend fun getProfile(credentials: Map<String, String>): UserProfile? {
+        if (!hasMember("auth@1", "getProfile")) return null
+        val obj = callObj("auth@1", "getProfile", JSONArray().put(stringMapToJson(credentials))) ?: return null
+        return UserProfile(
+            userId = obj.optString("userId").ifBlank { obj.optString("id") },
+            nickname = obj.optString("nickname").ifBlank { obj.optString("name") }.takeIf(String::isNotBlank),
+            avatarUrl = obj.optString("avatarUrl").takeIf(String::isNotBlank),
+            vipType = if (obj.has("vipType")) obj.optInt("vipType") else null
+        )
+    }
+
+    suspend fun getMembership(credentials: Map<String, String>): MembershipInfo? {
+        if (!hasMember("auth@1", "getMembership")) return null
+        val obj = callObj("auth@1", "getMembership", JSONArray().put(stringMapToJson(credentials))) ?: return null
+        val profObj = obj.optJSONObject("profile")
+        val prof = profObj?.let {
+            UserProfile(
+                userId = it.optString("userId").ifBlank { it.optString("id") },
+                nickname = it.optString("nickname").takeIf(String::isNotBlank),
+                avatarUrl = it.optString("avatarUrl").takeIf(String::isNotBlank),
+                vipType = if (it.has("vipType")) it.optInt("vipType") else null
+            )
+        }
+        return MembershipInfo(
+            name = obj.optString("name"),
+            isMember = obj.optBoolean("isMember", false),
+            profile = prof
+        )
+    }
+
+    suspend fun startWebLogin(): AccountRecord? {
+        val res = runCatching { webLogin() }.getOrNull() ?: return null
+        val prof = runCatching { getProfile(res.credentials) }.getOrNull()
         return AccountRecord(
             provider = sourceId,
-            nickname = nick,
-            avatarUrl = obj.optString("avatarUrl"),
-            userId = obj.optString("userId").ifBlank { obj.optString("id") },
+            nickname = prof?.nickname ?: res.nickname ?: displayName,
+            avatarUrl = prof?.avatarUrl ?: "",
+            userId = prof?.userId ?: "",
+            credentialsJson = stringMapToJson(res.credentials).toString(),
             updatedAt = System.currentTimeMillis()
         )
     }

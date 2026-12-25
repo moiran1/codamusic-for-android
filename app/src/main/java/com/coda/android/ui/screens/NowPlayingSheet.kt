@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -103,6 +104,7 @@ import com.coda.android.core.model.PlayMode
 import com.coda.android.core.model.PlaybackStatus
 import com.coda.android.core.model.Song
 import com.coda.android.core.model.SongComment
+import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.player.LYRIC_CLOCK_TICK_MS
 import com.coda.android.core.player.LYRIC_SCROLL_LEAD_MS
 import com.coda.android.core.player.LyricClock
@@ -114,6 +116,7 @@ import com.coda.android.ui.components.CodaAsyncCover
 import com.coda.android.ui.components.CodaProgressSlider
 import com.coda.android.ui.components.FluidAmbientBackground
 import com.coda.android.ui.components.QueueModal
+import com.coda.android.ui.components.SourceSwitcherModal
 import com.coda.android.ui.components.VinylDiscView
 import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
@@ -134,6 +137,8 @@ fun NowPlayingSheet(
     val progress by runtime.player.progressState.collectAsState()
     val vinylMode by runtime.vinylModeEnabled.collectAsState()
     val visualizerEnabled by runtime.visualizerEnabled.collectAsState()
+    val fluidBgEnabled by runtime.fluidBgEnabled.collectAsState()
+    val showVolumeSlider by runtime.showVolumeSlider.collectAsState()
     val fadeDurationMs by runtime.fadeDurationMs.collectAsState()
     val lyricFontScale by runtime.lyricFontScale.collectAsState()
     val likedSongs by runtime.likedSongs.collectAsState()
@@ -155,14 +160,12 @@ fun NowPlayingSheet(
     var isSeeking by remember { mutableStateOf(false) }
     var seekPreviewMs by remember { mutableFloatStateOf(0f) }
 
-    // 评论 / 相似 / 跨平台匹配状态
+    // 评论 / 相似状态
     var commentsLoading by remember { mutableStateOf(false) }
     var hotComments by remember { mutableStateOf<List<SongComment>>(emptyList()) }
     var latestComments by remember { mutableStateOf<List<SongComment>>(emptyList()) }
     var similarLoading by remember { mutableStateOf(false) }
     var similarSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var crossMatches by remember { mutableStateOf<List<Pair<String, Song>>>(emptyList()) }
-    var crossMatchLoading by remember { mutableStateOf(false) }
 
     // 顶部下拉跟手收起
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -252,7 +255,6 @@ fun NowPlayingSheet(
     fun openSourceSwitcher() {
         if (song == null) return
         showSourceSwitcher = true
-        crossMatches = emptyList()
     }
 
     BackHandler {
@@ -285,11 +287,13 @@ fun NowPlayingSheet(
             .offset { IntOffset(0, animatedOffsetY.roundToInt().coerceAtLeast(0)) }
             .background(Color(0xFF09090E))
     ) {
-        FluidAmbientBackground(
-            coverUrl = song?.coverUrl,
-            accent = palette.accent,
-            animate = isPlaying
-        )
+        if (fluidBgEnabled) {
+            FluidAmbientBackground(
+                coverUrl = song?.coverUrl,
+                accent = palette.accent,
+                animate = isPlaying
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -453,6 +457,7 @@ fun NowPlayingSheet(
                         onToggleRomanization = { showRomanization = !showRomanization },
                         onOffsetDelta = { runtime.player.adjustLyricOffset(it) },
                         onSeekLine = { runtime.player.seekTo(it) },
+                        onRetryLyrics = { runtime.player.retryLoadLyrics() },
                         onTapBlank = {},
                         modifier = Modifier.weight(0.56f).fillMaxHeight()
                     )
@@ -503,6 +508,7 @@ fun NowPlayingSheet(
                             onToggleRomanization = { showRomanization = !showRomanization },
                             onOffsetDelta = { runtime.player.adjustLyricOffset(it) },
                             onSeekLine = { runtime.player.seekTo(it) },
+                            onRetryLyrics = { runtime.player.retryLoadLyrics() },
                             onTapBlank = { showPortraitLyrics = false },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -610,6 +616,20 @@ fun NowPlayingSheet(
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (showVolumeSlider) {
+                                Icon(Icons.Rounded.VolumeUp, null, tint = Color(0xCCFFFFFF), modifier = Modifier.size(16.dp))
+                                Slider(
+                                    value = ui.volume,
+                                    valueRange = 0f..1f,
+                                    onValueChange = { runtime.player.setVolume(it) },
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = palette.accent,
+                                        inactiveTrackColor = Color(0x40FFFFFF)
+                                    ),
+                                    modifier = Modifier.width(88.dp).padding(horizontal = 4.dp)
+                                )
+                            }
                             GlassPillBtn(
                                 icon = if (downloaded) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
                                 text = if (downloaded) "已下" else "下载",
@@ -708,13 +728,19 @@ fun NowPlayingSheet(
                     showQueue = false
                 },
                 onRemoveAt = { runtime.player.removeFromQueue(it) },
+                onMoveItem = { from, to -> runtime.player.moveQueueItem(from, to) },
+                onClearQueue = {
+                    runtime.player.clearQueue()
+                    showQueue = false
+                },
                 onDismiss = { showQueue = false }
             )
         }
 
         if (showQualityDialog) {
-            CenteredModalContainer(title = "选择播放音质与倍速", onDismiss = { showQualityDialog = false }) {
+            CenteredModalContainer(title = "音质、音源与倍速", onDismiss = { showQualityDialog = false }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("期望音质（切换立即生效）", color = palette.textSecondary, fontSize = 11.sp)
                     AudioQuality.entries.forEach { q ->
                         val active = ui.desiredQuality == q
                         Row(
@@ -724,15 +750,47 @@ fun NowPlayingSheet(
                                 .background(if (active) palette.accentSoft else palette.surfaceElevated)
                                 .border(0.8.dp, if (active) palette.accentBorder else palette.hairline, RoundedCornerShape(12.dp))
                                 .clickable {
-                                    runtime.setDesiredQuality(q)
+                                    runtime.setDesiredQualityAndReload(q)
+                                    runtime.showToast("已切换音质：${q.label}")
                                     showQualityDialog = false
                                 }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(q.label, color = if (active) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                            Text(q.label, color = if (active) palette.accent else palette.textPrimary, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
                             Spacer(Modifier.weight(1f))
-                            if (active) Text("当前", color = palette.accent, fontSize = 12.sp)
+                            if (active) Text("当前", color = palette.accent, fontSize = 11.sp)
+                        }
+                    }
+                    Text("音源解析模式", color = palette.textSecondary, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        SourceSelectionMode.entries.forEach { mode ->
+                            val active = ui.sourceMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f).height(32.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) palette.accentSoft else palette.surfaceElevated)
+                                    .border(0.6.dp, if (active) palette.accentBorder else palette.hairline, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        runtime.setSourceMode(mode)
+                                        runtime.showToast("音源模式：${mode.label}")
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) { Text(mode.label, color = if (active) palette.accent else palette.textSecondary, fontSize = 11.sp) }
+                        }
+                    }
+                    Text("播放倍速：${ui.playbackSpeed}x", color = palette.textSecondary, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
+                            val active = ui.playbackSpeed == sp
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f).height(30.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) palette.accentSoft else palette.surfaceElevated)
+                                    .border(0.6.dp, if (active) palette.accentBorder else palette.hairline, RoundedCornerShape(10.dp))
+                                    .clickable { runtime.player.setPlaybackSpeed(sp) },
+                                contentAlignment = Alignment.Center
+                            ) { Text("${sp}x", color = if (active) palette.accent else palette.textSecondary, fontSize = 11.sp) }
                         }
                     }
                 }
@@ -869,11 +927,11 @@ fun NowPlayingSheet(
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (hotComments.isNotEmpty()) {
                             item { Text("精彩评论", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            items(hotComments, key = { "hot:${it.id}" }) { c -> CommentItemRow(c) }
+                            itemsIndexed(hotComments, key = { idx, c -> "hot:${c.id}:$idx" }) { _, c -> CommentItemRow(c) }
                         }
                         if (latestComments.isNotEmpty()) {
                             item { Text("最新评论", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            items(latestComments, key = { "new:${it.id}" }) { c -> CommentItemRow(c) }
+                            itemsIndexed(latestComments, key = { idx, c -> "new:${c.id}:$idx" }) { _, c -> CommentItemRow(c) }
                         }
                     }
                 }
@@ -956,86 +1014,13 @@ fun NowPlayingSheet(
         }
 
         if (showSourceSwitcher && song != null) {
-            val platforms = runtime.pluginManager.getEnabledPlatforms()
-            val lxList = runtime.pluginManager.getLxRuntimes()
-            CenteredModalContainer(
-                title = "智能换源",
-                onDismiss = { showSourceSwitcher = false },
-                trailing = {
-                    Text(
-                        if (crossMatchLoading) "匹配中…" else "跨平台搜同曲",
-                        color = palette.accent,
-                        fontSize = 12.sp,
-                        modifier = Modifier.clickable(enabled = !crossMatchLoading) {
-                            crossMatchLoading = true
-                            scope.launch {
-                                crossMatches = runtime.pluginManager.searchCrossPlatformCandidates(song)
-                                crossMatchLoading = false
-                            }
-                        }.padding(4.dp)
-                    )
-                }
-            ) {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (crossMatches.isNotEmpty()) {
-                        item { Text("精准匹配候选", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                        items(crossMatches) { (srcId, cand) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(palette.accentSoft)
-                                    .border(0.6.dp, palette.accentBorder, RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        runtime.player.switchToSource(srcId, cand)
-                                        showSourceSwitcher = false
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("${cand.title} · ${platformDisplayLabel(srcId)}", color = palette.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(cand.artistText, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Text("切换", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    item { Text("直连平台 / 洛雪音源", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                    itemsIndexed(platforms) { _, p ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.surfaceElevated)
-                                .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    runtime.player.switchToSource(p.sourceId)
-                                    showSourceSwitcher = false
-                                }
-                                .padding(horizontal = 14.dp, vertical = 11.dp)
-                        ) {
-                            Text("${p.displayName}（官方/插件）", color = palette.textPrimary, fontSize = 14.sp)
-                        }
-                    }
-                    itemsIndexed(lxList) { _, lx ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.surfaceElevated)
-                                .border(0.5.dp, palette.hairline, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    runtime.player.switchToSource("lx:${lx.id}")
-                                    showSourceSwitcher = false
-                                }
-                                .padding(horizontal = 14.dp, vertical = 11.dp)
-                        ) {
-                            Text("LX：${lx.metadata.name.ifBlank { lx.id }}", color = palette.textPrimary, fontSize = 14.sp)
-                        }
-                    }
-                }
-            }
+            SourceSwitcherModal(
+                runtime = runtime,
+                currentSong = song,
+                activeSourceLabel = ui.activeSourceLabel,
+                desiredQuality = ui.desiredQuality,
+                onDismiss = { showSourceSwitcher = false }
+            )
         }
     }
 }
@@ -1156,6 +1141,7 @@ private fun LyricPanel(
     onToggleRomanization: () -> Unit,
     onOffsetDelta: (Long) -> Unit,
     onSeekLine: (Long) -> Unit,
+    onRetryLyrics: () -> Unit = {},
     onTapBlank: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1171,7 +1157,19 @@ private fun LyricPanel(
     Box(modifier = modifier.clickable { onTapBlank() }) {
         if (ui.lyrics.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("暂无同步歌词（轻触空白返回）", color = Color(0x99FFFFFF), fontSize = 15.sp)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("暂无同步歌词", color = Color(0x99FFFFFF), fontSize = 15.sp)
+                    Text(
+                        "重新匹配歌词",
+                        color = palette.accent,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x28FFFFFF))
+                            .clickable { onRetryLyrics() }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
             }
         } else {
             LazyColumn(

@@ -15,8 +15,8 @@ android {
         applicationId = "com.coda.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = 30000
-        versionName = "0.3.0"
+        versionCode = 40000
+        versionName = "0.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -114,6 +114,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.palette:palette-ktx:1.0.0")
+    implementation("com.google.zxing:core:3.5.3")
 
     // Media3 (ExoPlayer + True Stream Caching + MediaSessionService)
     val media3Version = "1.5.1"

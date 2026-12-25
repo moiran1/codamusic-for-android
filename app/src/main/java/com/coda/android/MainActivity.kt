@@ -1,6 +1,8 @@
 package com.coda.android
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -8,6 +10,8 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -18,17 +22,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
+import com.coda.android.core.model.AppThemeId
 import com.coda.android.ui.screens.MainShellScreen
 import com.coda.android.ui.theme.CodaTheme
 import com.coda.android.ui.theme.LocalCodaPalette
 
 class MainActivity : ComponentActivity() {
+    private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runCatching { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
+        }
 
         val runtime = (application as CodaApplication).runtime
         runtime.startRestore()
@@ -36,7 +51,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeId by runtime.themeId.collectAsState()
-            CodaTheme(themeId = themeId) {
+            val followSystem by runtime.followSystemTheme.collectAsState()
+            val sysDark = isSystemInDarkTheme()
+            val effectiveTheme = when {
+                !followSystem -> themeId
+                sysDark -> if (themeId == AppThemeId.DAYLIGHT) AppThemeId.CORAL else themeId
+                else -> AppThemeId.DAYLIGHT
+            }
+            CodaTheme(themeId = effectiveTheme) {
                 val palette = LocalCodaPalette.current
                 val view = LocalView.current
                 SideEffect {

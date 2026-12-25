@@ -18,9 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.coda.android.AppRuntime
+import com.coda.android.CachedHomePartition
 import com.coda.android.core.model.Album
 import com.coda.android.core.model.Artist
 import com.coda.android.core.model.DetailRouteTarget
@@ -70,6 +72,7 @@ private const val HOME_TAB_ALL = "__all__"
 @Composable
 fun HomeScreen(
     runtime: AppRuntime,
+    listState: LazyListState = rememberLazyListState(),
     bottomInsetDp: Int,
     onOpenDetail: (DetailRouteTarget) -> Unit,
     onGoSettings: () -> Unit
@@ -94,44 +97,109 @@ fun HomeScreen(
             }
         )
     }
-    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    var charts by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    var albums by remember { mutableStateOf<List<Album>>(emptyList()) }
-    var artists by remember { mutableStateOf<List<Artist>>(emptyList()) }
-    var songs by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
 
-    fun loadFeed(partitionId: String) {
+    val initialCache = runtime.homeFeedCache[selectedPartition]
+    var playlists by remember { mutableStateOf(initialCache?.playlists.orEmpty()) }
+    var charts by remember { mutableStateOf(initialCache?.charts.orEmpty()) }
+    var albums by remember { mutableStateOf(initialCache?.albums.orEmpty()) }
+    var artists by remember { mutableStateOf(initialCache?.artists.orEmpty()) }
+    var songs by remember { mutableStateOf(initialCache?.songs.orEmpty()) }
+    var categories by remember { mutableStateOf(initialCache?.categories.orEmpty()) }
+    var selectedCategory by remember { mutableStateOf(initialCache?.selectedCategory.orEmpty()) }
+    var categoryPlaylists by remember { mutableStateOf(initialCache?.categoryPlaylists.orEmpty()) }
+    var loading by remember { mutableStateOf(false) }
+    var loadingCategory by remember { mutableStateOf(false) }
+
+    fun applyCache(c: CachedHomePartition?) {
+        playlists = c?.playlists.orEmpty()
+        charts = c?.charts.orEmpty()
+        albums = c?.albums.orEmpty()
+        artists = c?.artists.orEmpty()
+        songs = c?.songs.orEmpty()
+        categories = c?.categories.orEmpty()
+        selectedCategory = c?.selectedCategory.orEmpty()
+        categoryPlaylists = c?.categoryPlaylists.orEmpty()
+    }
+
+    fun saveCache(partitionId: String) {
+        runtime.homeFeedCache[partitionId] = CachedHomePartition(
+            playlists = playlists,
+            charts = charts,
+            albums = albums,
+            artists = artists,
+            songs = songs,
+            categories = categories,
+            selectedCategory = selectedCategory,
+            categoryPlaylists = categoryPlaylists,
+            pluginVersion = pluginVersion
+        )
+    }
+
+    fun loadCategory(partitionId: String, cat: String, append: Boolean = false) {
+        val p = runtime.pluginManager.getPlatform(partitionId) ?: return
+        selectedCategory = cat
+        loadingCategory = true
+        scope.launch {
+            val offset = if (append) categoryPlaylists.size else 0
+            val list = runCatching { p.getCategoryPlaylists(cat, 12, offset) }.getOrNull().orEmpty()
+            categoryPlaylists = if (append) (categoryPlaylists + list).distinctBy { "${it.provider}:${it.id}" } else list
+            saveCache(partitionId)
+            loadingCategory = false
+        }
+    }
+
+    fun loadFeed(partitionId: String, force: Boolean = false) {
         if (partitionId.isEmpty()) return
+        val cached = runtime.homeFeedCache[partitionId]
+        if (!force && cached != null && cached.pluginVersion == pluginVersion &&
+            (cached.playlists.isNotEmpty() || cached.songs.isNotEmpty() || cached.charts.isNotEmpty())
+        ) {
+            applyCache(cached)
+            return
+        }
         loading = true
         scope.launch {
             if (partitionId == HOME_TAB_ALL) {
                 val feeds = platforms.map { p -> async { runCatching { p.getHomeFeed() }.getOrNull() } }.awaitAll().filterNotNull()
-                val chs = platforms.map { p -> async { runCatching { p.getToplists() }.getOrDefault(emptyList()) } }.awaitAll()
-                val als = platforms.map { p -> async { runCatching { p.getNewAlbums(10) }.getOrDefault(emptyList()) } }.awaitAll()
-                val ars = platforms.map { p -> async { runCatching { p.getTopArtists(10) }.getOrDefault(emptyList()) } }.awaitAll()
+                val chs = platforms.map { p -> async { runCatching { p.getToplists() }.getOrNull().orEmpty() } }.awaitAll()
+                val als = platforms.map { p -> async { runCatching { p.getNewAlbums(10) }.getOrNull().orEmpty() } }.awaitAll()
+                val ars = platforms.map { p -> async { runCatching { p.getTopArtists(10) }.getOrNull().orEmpty() } }.awaitAll()
                 playlists = roundRobinPlaylists(feeds.map { it.playlists })
                 songs = roundRobinSongs(feeds.map { it.songs })
                 charts = roundRobinPlaylists(chs)
                 albums = roundRobinAlbums(als)
                 artists = roundRobinArtists(ars)
+                categories = emptyList()
+                selectedCategory = ""
+                categoryPlaylists = emptyList()
             } else {
                 val p = runtime.pluginManager.getPlatform(partitionId)
                 if (p != null) {
                     val feedDef = async { runCatching { p.getHomeFeed() }.getOrNull() }
-                    val chDef = async { runCatching { p.getToplists() }.getOrDefault(emptyList()) }
-                    val alDef = async { runCatching { p.getNewAlbums(12) }.getOrDefault(emptyList()) }
-                    val arDef = async { runCatching { p.getTopArtists(12) }.getOrDefault(emptyList()) }
+                    val chDef = async { runCatching { p.getToplists() }.getOrNull().orEmpty() }
+                    val alDef = async { runCatching { p.getNewAlbums(12) }.getOrNull().orEmpty() }
+                    val arDef = async { runCatching { p.getTopArtists(12) }.getOrNull().orEmpty() }
+                    val catDef = async { runCatching { p.getExploreCategories() }.getOrNull().orEmpty() }
                     val feed = feedDef.await()
                     if (feed != null) {
-                        playlists = feed.playlists
-                        songs = feed.songs
+                        playlists = feed.playlists.distinctBy { "${it.provider}:${it.id}" }
+                        songs = feed.songs.distinctBy { it.stableKey }
                     }
-                    charts = chDef.await()
-                    albums = alDef.await()
-                    artists = arDef.await()
+                    charts = chDef.await().distinctBy { "${it.provider}:${it.id}" }
+                    albums = alDef.await().distinctBy { "${it.provider}:${it.id}" }
+                    artists = arDef.await().distinctBy { "${it.provider}:${it.id}" }
+                    val cats = catDef.await()
+                    categories = cats
+                    if (cats.isNotEmpty()) {
+                        selectedCategory = cats.first()
+                        categoryPlaylists = runCatching { p.getCategoryPlaylists(selectedCategory, 12, 0) }.getOrNull().orEmpty()
+                    } else {
+                        selectedCategory = ""
+                        categoryPlaylists = emptyList()
+                    }
                 }
             }
+            saveCache(partitionId)
             loading = false
         }
     }
@@ -139,12 +207,13 @@ fun HomeScreen(
     fun selectPartition(id: String) {
         selectedPartition = id
         runtime.prefs.savedHomePartition = id
+        loadFeed(id, force = false)
     }
 
     fun startPersonalFm() {
         scope.launch {
             val target = if (selectedPartition == HOME_TAB_ALL) platforms.firstOrNull() else runtime.pluginManager.getPlatform(selectedPartition)
-            val fmSongs = if (target != null) runCatching { target.getPersonalFm() }.getOrDefault(emptyList()) else emptyList()
+            val fmSongs = runCatching { target?.getPersonalFm() }.getOrNull().orEmpty()
             if (fmSongs.isNotEmpty()) {
                 runtime.player.playQueue(fmSongs, 0) {
                     runCatching { target?.getPersonalFm() }.getOrNull().orEmpty()
@@ -159,8 +228,9 @@ fun HomeScreen(
         }
     }
 
+    // 仅在首次进入、切分区或插件版本变化且无有效缓存时才拉网；切导航菜单零刷新！
     LaunchedEffect(selectedPartition, pluginVersion) {
-        if (selectedPartition.isNotEmpty()) loadFeed(selectedPartition)
+        if (selectedPartition.isNotEmpty()) loadFeed(selectedPartition, force = false)
     }
 
     Column(
@@ -181,7 +251,7 @@ fun HomeScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(palette.surfaceElevated)
                         .border(0.6.dp, palette.hairlineStrong, RoundedCornerShape(16.dp))
-                        .clickable { loadFeed(selectedPartition) }
+                        .clickable { loadFeed(selectedPartition, force = true) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -219,7 +289,7 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 12.dp)
             ) {
-                items(platforms, key = { it.sourceId }) { p ->
+                itemsIndexed(platforms, key = { idx, p -> "part:${p.sourceId}:$idx" }) { _, p ->
                     PartitionChip(p.displayName.ifBlank { platformDisplayLabel(p.sourceId) }, selectedPartition == p.sourceId) {
                         selectPartition(p.sourceId)
                     }
@@ -237,6 +307,7 @@ fun HomeScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = (bottomInsetDp + 120).dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -286,8 +357,38 @@ fun HomeScreen(
                             HorizontalShelfHeader("推荐歌单", "${playlists.size} 个")
                             Spacer(Modifier.height(8.dp))
                             LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(playlists, key = { "pl:${it.provider}:${it.id}" }) { pl ->
+                                itemsIndexed(playlists, key = { idx, pl -> "pl:${pl.provider}:${pl.id}:$idx" }) { _, pl ->
                                     HomePlaylistCard(pl) { onOpenDetail(DetailRouteTarget.PlaylistTarget(pl)) }
+                                }
+                            }
+                        }
+                    }
+
+                    if (categories.isNotEmpty() && selectedPartition != HOME_TAB_ALL) {
+                        item {
+                            HorizontalShelfHeader("分类歌单探索", if (loadingCategory) "加载中…" else "${categoryPlaylists.size} 个")
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(categories, key = { idx, cat -> "cat:$cat:$idx" }) { _, cat ->
+                                    PartitionChip(cat, selectedCategory == cat) { loadCategory(selectedPartition, cat, append = false) }
+                                }
+                            }
+                            if (categoryPlaylists.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    itemsIndexed(categoryPlaylists, key = { idx, pl -> "cpl:${pl.provider}:${pl.id}:$idx" }) { _, pl ->
+                                        HomePlaylistCard(pl) { onOpenDetail(DetailRouteTarget.PlaylistTarget(pl)) }
+                                    }
+                                    item(key = "cpl_more") {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(96.dp).height(136.dp).clip(RoundedCornerShape(14.dp))
+                                                .background(palette.surfaceElevated)
+                                                .border(0.6.dp, palette.hairlineStrong, RoundedCornerShape(14.dp))
+                                                .clickable(enabled = !loadingCategory) { loadCategory(selectedPartition, selectedCategory, append = true) },
+                                            contentAlignment = Alignment.Center
+                                        ) { Text(if (loadingCategory) "…" else "更多 ›", color = palette.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                                    }
                                 }
                             }
                         }
@@ -298,7 +399,7 @@ fun HomeScreen(
                             HorizontalShelfHeader("排行榜", "${charts.size} 个")
                             Spacer(Modifier.height(8.dp))
                             LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(charts, key = { "ch:${it.provider}:${it.id}" }) { pl ->
+                                itemsIndexed(charts, key = { idx, pl -> "ch:${pl.provider}:${pl.id}:$idx" }) { _, pl ->
                                     HomePlaylistCard(pl) { onOpenDetail(DetailRouteTarget.PlaylistTarget(pl)) }
                                 }
                             }
@@ -310,7 +411,7 @@ fun HomeScreen(
                             HorizontalShelfHeader("新碟上架", "${albums.size} 张")
                             Spacer(Modifier.height(8.dp))
                             LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(albums, key = { "al:${it.provider}:${it.id}" }) { al ->
+                                itemsIndexed(albums, key = { idx, al -> "al:${al.provider}:${al.id}:$idx" }) { _, al ->
                                     Column(
                                         modifier = Modifier.width(128.dp).clickable { onOpenDetail(DetailRouteTarget.AlbumTarget(al)) },
                                         verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -329,7 +430,7 @@ fun HomeScreen(
                             HorizontalShelfHeader("热门歌手", "${artists.size} 位")
                             Spacer(Modifier.height(8.dp))
                             LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                items(artists, key = { "ar:${it.provider}:${it.id}" }) { ar ->
+                                itemsIndexed(artists, key = { idx, ar -> "ar:${ar.provider}:${ar.id}:$idx" }) { _, ar ->
                                     Column(
                                         modifier = Modifier.width(78.dp).clickable { onOpenDetail(DetailRouteTarget.ArtistTarget(ar)) },
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -352,6 +453,10 @@ fun HomeScreen(
                                 isCurrentPlaying = song.stableKey == currentKey,
                                 liked = likedSongs.any { it.stableKey == song.stableKey },
                                 onClick = { runtime.player.playQueue(songs, idx) },
+                                onPlayNext = {
+                                    runtime.player.playNext(song)
+                                    runtime.showToast("已加入下一首播放")
+                                },
                                 onToggleLike = { runtime.toggleLike(song) },
                                 onAddToPlaylist = { runtime.openPlaylistPicker(song) }
                             )

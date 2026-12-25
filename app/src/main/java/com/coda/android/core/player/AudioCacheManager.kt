@@ -18,6 +18,7 @@ import com.coda.android.core.decryption.ContentDecryption
 import com.coda.android.core.net.DEFAULT_BROWSER_USER_AGENT
 import com.coda.android.core.net.NetRequest
 import com.coda.android.core.net.OkHttpNetProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -27,12 +28,13 @@ private const val PREFETCH_HEAD_BYTES = 512L * 1024L
 
 /**
  * Media3 SimpleCache + CacheDataSource（真·边播边缓，同一条网络流落盘，零双倍流量）。
- * 同时支持 QQ / 汽水加密音频本地解密缓存与下一首首段预热秒切。
+ * 冷启动直接按持久化上限单次初始化 SimpleCache，避免二次 release/create 导致锁冲突闪退。
  */
 @OptIn(UnstableApi::class)
 class AudioCacheManager(
     context: Context,
-    private val netProvider: OkHttpNetProvider
+    private val netProvider: OkHttpNetProvider,
+    initialLimitMb: Int = 500
 ) {
     private val appContext = context.applicationContext
     private val streamCacheDir = File(appContext.cacheDir, "media3_stream_cache").apply { mkdirs() }
@@ -40,13 +42,19 @@ class AudioCacheManager(
     private val inflightPrefetches = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
-    private var maxLimitMb: Int = 500
-    private val databaseProvider = StandaloneDatabaseProvider(appContext)
-    private var simpleCache: SimpleCache = createCache(maxLimitMb)
+    private var activePrefetchWriter: CacheWriter? = null
 
-    private fun createCache(limitMb: Int): SimpleCache {
+    @Volatile
+    private var maxLimitMb: Int = initialLimitMb.coerceAtLeast(100)
+    private val databaseProvider = StandaloneDatabaseProvider(appContext)
+    @Volatile
+    private var simpleCache: SimpleCache? = createCacheSafe(maxLimitMb)
+
+    private fun createCacheSafe(limitMb: Int): SimpleCache? {
         val bytes = limitMb.coerceAtLeast(100).toLong() * 1024L * 1024L
-        return SimpleCache(streamCacheDir, LeastRecentlyUsedCacheEvictor(bytes), databaseProvider)
+        return runCatching {
+            SimpleCache(streamCacheDir, LeastRecentlyUsedCacheEvictor(bytes), databaseProvider)
+        }.getOrNull()
     }
 
     fun getMaxLimitMb(): Int = maxLimitMb
@@ -55,43 +63,51 @@ class AudioCacheManager(
         val safe = limitMb.coerceAtLeast(100)
         if (safe == maxLimitMb) return
         maxLimitMb = safe
-        try {
-            simpleCache.release()
-        } catch (_: Exception) {
-        }
-        simpleCache = createCache(safe)
+        cancelActivePrefetch()
+        runCatching { simpleCache?.release() }
+        simpleCache = createCacheSafe(safe)
+    }
+
+    fun cancelActivePrefetch() {
+        runCatching { activePrefetchWriter?.cancel() }
+        activePrefetchWriter = null
     }
 
     fun getCacheBytes(): Long {
-        val s1 = runCatching { simpleCache.cacheSpace }.getOrDefault(0L)
-        val s2 = decryptedDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val s1 = runCatching { simpleCache?.cacheSpace ?: 0L }.getOrDefault(0L)
+        val s2 = runCatching { decryptedDir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }.getOrDefault(0L)
         return s1 + s2
     }
 
     fun clearAll() {
+        cancelActivePrefetch()
         runCatching {
-            simpleCache.keys.toList().forEach { simpleCache.removeResource(it) }
+            simpleCache?.let { cache ->
+                cache.keys.toList().forEach { cache.removeResource(it) }
+            }
         }
-        decryptedDir.listFiles()?.forEach { runCatching { it.delete() } }
+        runCatching { decryptedDir.listFiles()?.forEach { runCatching { it.delete() } } }
     }
 
-    fun buildDataSourceFactory(headers: Map<String, String>): CacheDataSource.Factory {
+    fun buildDataSourceFactory(headers: Map<String, String>): androidx.media3.datasource.DataSource.Factory {
         val mergedHeaders = LinkedHashMap<String, String>()
         mergedHeaders["User-Agent"] = DEFAULT_BROWSER_USER_AGENT
         mergedHeaders.putAll(headers)
         val okFactory = OkHttpDataSource.Factory(netProvider.sharedClient)
             .setDefaultRequestProperties(mergedHeaders)
         val upstream = DefaultDataSource.Factory(appContext, okFactory)
+        val cache = simpleCache ?: return upstream
         return CacheDataSource.Factory()
-            .setCache(simpleCache)
+            .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
     /**
-     * 预热下一首首段字节（明文流写 SimpleCache 前 512KB，加密流提前解密落盘），失败静默吞掉绝不影响当前播放。
+     * 预热下一首首段字节（明文流写 SimpleCache 前 512KB，加密流提前解密落盘），全量异常防护绝不影响当前播放。
      */
     suspend fun prefetchHead(rawUrl: String, headers: Map<String, String>, cacheKey: String) = withContext(Dispatchers.IO) {
+        if (simpleCache == null) return@withContext
         if (!inflightPrefetches.add(cacheKey)) return@withContext
         try {
             val scheme = ContentDecryption.schemeOfUrl(rawUrl)
@@ -106,10 +122,16 @@ class AudioCacheManager(
                 .setLength(PREFETCH_HEAD_BYTES)
                 .setKey(cacheKey)
                 .build()
-            val cacheDataSource = buildDataSourceFactory(headers).createDataSource()
-            val writer = CacheWriter(cacheDataSource, dataSpec, null, null)
-            runCatching { writer.cache() }
+            val factory = buildDataSourceFactory(headers) as? CacheDataSource.Factory ?: return@withContext
+            val writer = CacheWriter(factory.createDataSource(), dataSpec, null, null)
+            activePrefetchWriter = writer
+            writer.cache()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // 静默吞掉预热异常，防止后台竞争导致闪退
         } finally {
+            activePrefetchWriter = null
             inflightPrefetches.remove(cacheKey)
         }
     }

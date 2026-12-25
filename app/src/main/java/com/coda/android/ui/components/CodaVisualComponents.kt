@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,16 +25,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,10 +51,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -234,6 +243,7 @@ fun CodaProgressSlider(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+            if (size.width < 1f || size.height < 1f) return@Canvas
             val cy = size.height / 2f
             val trackH = 3.5.dp.toPx()
             val pad = 7.dp.toPx()
@@ -251,7 +261,7 @@ fun CodaProgressSlider(
                     brush = Brush.horizontalGradient(
                         colors = listOf(accentColor.copy(alpha = 0.85f), accentColor),
                         startX = pad,
-                        endX = activeX
+                        endX = activeX.coerceAtLeast(pad + 1f)
                     ),
                     topLeft = Offset(pad, cy - trackH / 2f),
                     size = Size((usableW * fraction).coerceAtLeast(trackH), trackH),
@@ -335,6 +345,7 @@ fun CodaSongRow(
     indexNumber: Int? = null,
     isCurrentPlaying: Boolean = false,
     reasonTag: String? = null,
+    onPlayNext: (() -> Unit)? = null,
     trailingExtra: @Composable (() -> Unit)? = null
 ) {
     val palette = LocalCodaPalette.current
@@ -415,6 +426,14 @@ fun CodaSongRow(
             }
         }
         if (trailingExtra != null) trailingExtra()
+        if (onPlayNext != null) {
+            Icon(
+                imageVector = Icons.Rounded.PlaylistPlay,
+                contentDescription = "下一首播放",
+                tint = palette.textSecondary,
+                modifier = Modifier.size(32.dp).clip(CircleShape).clickable { onPlayNext() }.padding(6.dp)
+            )
+        }
         Icon(
             imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
             contentDescription = "喜欢",
@@ -472,5 +491,135 @@ fun CodaInputBox(
             cursorBrush = SolidColor(palette.accent),
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+/**
+ * 通用可拖拽排序列表（手势严格限定在右侧 ≡ 拖拽手柄上，绝不与外层 LazyColumn 滚动冲突）。
+ * 同时支持轻触 ↑ / ↓ 兜底微调，带震动反馈与浮起高亮。
+ */
+@Composable
+fun <T> DraggableOrderColumn(
+    items: List<T>,
+    keyOf: (T) -> String,
+    labelOf: (T) -> String,
+    onMove: (fromIndex: Int, toIndex: Int) -> Unit,
+    modifier: Modifier = Modifier,
+    badgeOf: ((Int, T) -> String?)? = null
+) {
+    val palette = LocalCodaPalette.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val rowHeightPx = with(density) { 50.dp.toPx() }
+    var draggingIndex by remember { mutableIntStateOf(-1) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        items.forEachIndexed { idx, item ->
+            val isDragging = draggingIndex == idx
+            val itemKey = keyOf(item)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .zIndex(if (isDragging) 10f else 0f)
+                    .graphicsLayer {
+                        translationY = if (isDragging) dragOffsetY else 0f
+                        scaleX = if (isDragging) 1.02f else 1f
+                        scaleY = if (isDragging) 1.02f else 1f
+                    }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isDragging) palette.accentSoft else palette.surfaceElevated)
+                    .border(
+                        if (isDragging) 1.dp else 0.5.dp,
+                        if (isDragging) palette.accent else palette.hairline,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${idx + 1}",
+                    color = if (idx == 0) palette.accent else palette.textMuted,
+                    fontSize = 12.sp,
+                    fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.width(22.dp)
+                )
+                Text(
+                    labelOf(item),
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = if (isDragging) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                val badge = badgeOf?.invoke(idx, item)
+                if (!badge.isNullOrBlank()) {
+                    Text(
+                        badge,
+                        color = palette.accent,
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accentSoft)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    "↑",
+                    color = if (idx > 0) palette.textSecondary else palette.textMuted.copy(alpha = 0.35f),
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable(enabled = idx > 0) { onMove(idx, idx - 1) }.padding(horizontal = 5.dp, vertical = 4.dp)
+                )
+                Text(
+                    "↓",
+                    color = if (idx < items.lastIndex) palette.textSecondary else palette.textMuted.copy(alpha = 0.35f),
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable(enabled = idx < items.lastIndex) { onMove(idx, idx + 1) }.padding(horizontal = 5.dp, vertical = 4.dp)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.DragHandle,
+                    contentDescription = "拖动排序 ($itemKey)",
+                    tint = if (isDragging) palette.accent else palette.textMuted,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .pointerInput(items.size, idx) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    draggingIndex = idx
+                                    dragOffsetY = 0f
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onDragEnd = {
+                                    draggingIndex = -1
+                                    dragOffsetY = 0f
+                                },
+                                onDragCancel = {
+                                    draggingIndex = -1
+                                    dragOffsetY = 0f
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragOffsetY += dragAmount
+                                    val cur = draggingIndex
+                                    if (cur < 0) return@detectVerticalDragGestures
+                                    if (dragOffsetY > rowHeightPx * 0.72f && cur < items.lastIndex) {
+                                        onMove(cur, cur + 1)
+                                        draggingIndex = cur + 1
+                                        dragOffsetY -= rowHeightPx
+                                    } else if (dragOffsetY < -rowHeightPx * 0.72f && cur > 0) {
+                                        onMove(cur, cur - 1)
+                                        draggingIndex = cur - 1
+                                        dragOffsetY += rowHeightPx
+                                    }
+                                }
+                            )
+                        }
+                        .padding(4.dp)
+                )
+            }
+        }
     }
 }

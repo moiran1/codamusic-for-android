@@ -18,9 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -31,8 +32,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,27 +44,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.coda.android.AppRuntime
+import com.coda.android.CachedForYouPlaylist
+import com.coda.android.CachedForYouSong
+import com.coda.android.CachedForYouState
+import com.coda.android.core.app.formatTasteSummary
+import com.coda.android.core.app.isItemSelected
+import com.coda.android.core.app.isSongOwnedOrDisliked
+import com.coda.android.core.app.songSignature
 import com.coda.android.core.model.DetailRouteTarget
-import com.coda.android.core.model.Playlist
 import com.coda.android.core.model.Song
-import com.coda.android.ui.components.CenteredModalContainer
 import com.coda.android.ui.components.CodaAsyncCover
 import com.coda.android.ui.components.CodaSongRow
+import com.coda.android.ui.components.DislikedSongsModal
+import com.coda.android.ui.components.TasteSettingsModal
 import com.coda.android.ui.theme.LocalCodaPalette
 import kotlinx.coroutines.launch
-
-private data class RecSongEntry(val song: Song, val reason: String)
-private data class RecPlaylistEntry(val playlist: Playlist, val reason: String)
 
 @Composable
 fun ForYouScreen(
     runtime: AppRuntime,
+    listState: LazyListState = rememberLazyListState(),
     bottomInsetDp: Int,
     onOpenDetail: (DetailRouteTarget) -> Unit,
     onGoSettings: () -> Unit
@@ -75,83 +78,155 @@ fun ForYouScreen(
     val pluginVersion by runtime.pluginManager.version.collectAsState()
     val likedSongs by runtime.likedSongs.collectAsState()
     val localPlaylists by runtime.localPlaylists.collectAsState()
-    val dislikedKeys by runtime.dislikedKeys.collectAsState()
-    val history by runtime.playHistory.collectAsState()
-    val useLiked by runtime.tasteUseLiked.collectAsState()
-    val usePlaylists by runtime.tasteUsePlaylists.collectAsState()
-    val useHistory by runtime.tasteUseHistory.collectAsState()
+    val dislikedEntries by runtime.dislikedEntries.collectAsState()
+    val playStats by runtime.playStats.collectAsState()
+    val tasteCfg by runtime.tastePreference.collectAsState()
     val playerUi by runtime.player.uiState.collectAsState()
     val currentKey = playerUi.currentSong?.stableKey
 
-    var recSongs by remember { mutableStateOf<List<RecSongEntry>>(emptyList()) }
-    var recPlaylists by remember { mutableStateOf<List<RecPlaylistEntry>>(emptyList()) }
+    var recSongs by remember { mutableStateOf(runtime.forYouCache.songs) }
+    var recPlaylists by remember { mutableStateOf(runtime.forYouCache.playlists) }
     var loading by remember { mutableStateOf(false) }
     var showDislikedModal by remember { mutableStateOf(false) }
     var showTasteSettings by remember { mutableStateOf(false) }
 
-    suspend fun generateBatch(): Pair<List<RecSongEntry>, List<RecPlaylistEntry>> {
-        val searchers = runtime.pluginManager.getEnabledPlatforms().filter { it.canSearch() }
-        if (searchers.isEmpty()) return Pair(emptyList(), emptyList())
+    val loadedKey = remember(pluginVersion, tasteCfg) { "$pluginVersion:${tasteCfg.hashCode()}" }
+
+    suspend fun generateBatch(): Pair<List<CachedForYouSong>, List<CachedForYouPlaylist>> {
+        val allSearchers = runtime.pluginManager.getEnabledPlatforms().filter { it.canSearch() }
+        val recallSearchers = allSearchers.filter {
+            isItemSelected(tasteCfg.recallPlatformMode, tasteCfg.selectedRecallPlatformIds, it.sourceId)
+        }
+        if (recallSearchers.isEmpty()) return Pair(emptyList(), emptyList())
 
         val seedPairs = mutableListOf<Pair<String, String>>()
-        if (useLiked) {
+        val ownedKeys = mutableSetOf<String>()
+        val ownedSigs = mutableSetOf<String>()
+
+        fun addOwned(s: Song) {
+            ownedKeys.add(s.stableKey)
+            val sig = songSignature(s)
+            if (sig.isNotEmpty()) ownedSigs.add(sig)
+        }
+
+        // 本地红心参考 / 去重
+        if (tasteCfg.includeLocalLiked) {
             likedSongs.mapNotNull { it.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
-                .distinct().forEach { seedPairs.add(it to "红心喜欢") }
+                .distinct().forEach { seedPairs.add(it to "本地红心") }
         }
-        if (usePlaylists) {
-            localPlaylists.flatMap { it.songs }
-                .mapNotNull { it.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
-                .distinct().forEach { seedPairs.add(it to "本地歌单") }
+        if (tasteCfg.dedupLocalLiked) likedSongs.forEach(::addOwned)
+
+        // 本地歌单逐个参考 / 去重
+        localPlaylists.forEach { pl ->
+            if (isItemSelected(tasteCfg.localPlaylistSeedMode, tasteCfg.selectedLocalSeedPlaylistIds, pl.id)) {
+                pl.songs.mapNotNull { it.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
+                    .distinct().forEach { seedPairs.add(it to "歌单 · ${pl.title}") }
+            }
+            if (isItemSelected(tasteCfg.localPlaylistDedupMode, tasteCfg.selectedLocalDedupPlaylistIds, pl.id)) {
+                pl.songs.forEach(::addOwned)
+            }
         }
-        if (useHistory) {
-            history.mapNotNull { it.song.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
-                .distinct().forEach { seedPairs.add(it to "最近常听") }
+
+        // 平台红心与歌单（仅在勾选了对应选项时拉取，保证本地模式零多余请求）
+        if (tasteCfg.includePlatformLiked || tasteCfg.dedupPlatformLiked) {
+            for (p in allSearchers) {
+                if (!p.hasMember("library@1", "getLikedSongs")) continue
+                val pLiked = runCatching { p.getLikedSongs() }.getOrNull().orEmpty()
+                if (tasteCfg.includePlatformLiked) {
+                    pLiked.mapNotNull { it.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
+                        .distinct().forEach { seedPairs.add(it to "平台红心") }
+                }
+                if (tasteCfg.dedupPlatformLiked) pLiked.forEach(::addOwned)
+            }
         }
-        val seeds = seedPairs.distinctBy { it.first }.shuffled().take(3)
+
+        if (tasteCfg.platformPlaylistSeedMode != "none" || tasteCfg.platformPlaylistDedupMode != "none") {
+            for (p in allSearchers) {
+                if (!p.hasMember("library@1", "getUserPlaylists")) continue
+                val pls = runCatching { p.getUserPlaylists() }.getOrNull().orEmpty()
+                for (pl in pls) {
+                    val key = "${pl.provider.ifBlank { p.sourceId }}:${pl.id}"
+                    val wantSeed = isItemSelected(tasteCfg.platformPlaylistSeedMode, tasteCfg.selectedPlatformSeedPlaylistKeys, key)
+                    val wantDedup = isItemSelected(tasteCfg.platformPlaylistDedupMode, tasteCfg.selectedPlatformDedupPlaylistKeys, key)
+                    if (!wantSeed && !wantDedup) continue
+                    val tracks = runCatching { p.getPlaylistDetail(pl).second }.getOrNull().orEmpty()
+                    if (wantSeed) {
+                        tracks.mapNotNull { it.artistText.substringBefore(" /").takeIf(String::isNotBlank) }
+                            .distinct().forEach { seedPairs.add(it to "平台歌单 · ${pl.title}") }
+                    }
+                    if (wantDedup) tracks.forEach(::addOwned)
+                }
+            }
+        }
+
+        // 融合本地听歌统计
+        if (tasteCfg.useListeningStats) {
+            playStats.sortedByDescending { it.playCount }.take(10)
+                .mapNotNull { it.artist.substringBefore(" /").takeIf(String::isNotBlank) }
+                .distinct().forEach { seedPairs.add(it to "常听统计") }
+        }
+
+        val seeds = seedPairs.distinctBy { it.first }.shuffled().take(4)
             .ifEmpty { listOf("华语流行" to "精选热门") }
 
-        val mergedSongs = mutableListOf<RecSongEntry>()
+        val mergedSongs = mutableListOf<CachedForYouSong>()
         val seenSongs = mutableSetOf<String>()
-        val mergedPls = mutableListOf<RecPlaylistEntry>()
+        val seenSigs = mutableSetOf<String>()
+        val mergedPls = mutableListOf<CachedForYouPlaylist>()
         val seenPls = mutableSetOf<String>()
 
         for ((seed, reason) in seeds) {
-            for (p in searchers.take(2)) {
-                val foundSongs = runCatching { p.searchSongs(seed, 10) }.getOrDefault(emptyList())
+            for (p in recallSearchers) {
+                val foundSongs = runCatching { p.searchSongs(seed, 10) }.getOrNull().orEmpty()
                 for (s in foundSongs) {
-                    if (s.stableKey !in seenSongs && s.stableKey !in dislikedKeys) {
-                        seenSongs.add(s.stableKey)
-                        mergedSongs.add(RecSongEntry(s, "$reason · $seed"))
-                    }
+                    if (isSongOwnedOrDisliked(s, ownedKeys, ownedSigs, dislikedEntries)) continue
+                    val sig = songSignature(s)
+                    if (s.stableKey in seenSongs || (sig.isNotEmpty() && sig in seenSigs)) continue
+                    seenSongs.add(s.stableKey)
+                    if (sig.isNotEmpty()) seenSigs.add(sig)
+                    mergedSongs.add(CachedForYouSong(s, "$reason · $seed"))
                 }
-                val foundPls = runCatching { p.searchPlaylists(seed, 5) }.getOrDefault(emptyList())
+                val foundPls = runCatching { p.searchPlaylists(seed, 4) }.getOrNull().orEmpty()
                 for (pl in foundPls) {
                     val key = "${pl.provider}:${pl.id}"
                     if (pl.id.isNotBlank() && seenPls.add(key)) {
-                        mergedPls.add(RecPlaylistEntry(pl, "相似风格 · $seed"))
+                        mergedPls.add(CachedForYouPlaylist(pl, "相似风格 · $seed"))
                     }
                 }
             }
         }
-        return Pair(mergedSongs.shuffled().take(30), mergedPls.shuffled().take(12))
+        return Pair(mergedSongs.shuffled().take(36), mergedPls.shuffled().take(12))
     }
 
-    fun refresh() {
+    fun refresh(force: Boolean = true) {
+        if (!force && runtime.forYouCache.loadedKey == loadedKey && runtime.forYouCache.songs.isNotEmpty()) {
+            recSongs = runtime.forYouCache.songs
+            recPlaylists = runtime.forYouCache.playlists
+            return
+        }
         loading = true
         scope.launch {
             val (s, p) = generateBatch()
             recSongs = s
             recPlaylists = p
+            runtime.forYouCache = CachedForYouState(s, p, loadedKey)
             loading = false
         }
     }
 
-    LaunchedEffect(pluginVersion, useLiked, usePlaylists, useHistory) {
-        refresh()
+    // 切导航菜单零刷新：仅首次无缓存、插件变化或推荐设置改变时才重新生成
+    LaunchedEffect(loadedKey) {
+        refresh(force = false)
     }
 
-    val visibleSongs = recSongs.filter { it.song.stableKey !in dislikedKeys }
+    val visibleSongs = remember(recSongs, dislikedEntries) {
+        recSongs.filterNot { isSongOwnedOrDisliked(it.song, emptySet(), emptySet(), dislikedEntries) }
+    }
     val rawSongQueue = remember(visibleSongs) { visibleSongs.map { it.song } }
+    val allRecallIds = remember(pluginVersion) {
+        runtime.pluginManager.getEnabledPlatforms().filter { it.canSearch() }.map { it.sourceId }
+    }
+    val summaryText = formatTasteSummary(tasteCfg, localPlaylists.map { it.id }, emptyList(), allRecallIds)
 
     Box(modifier = Modifier.fillMaxSize().background(palette.canvasBg)) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
@@ -161,9 +236,9 @@ fun ForYouScreen(
             ) {
                 Text("为你推荐", color = palette.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                if (dislikedKeys.isNotEmpty()) {
+                if (dislikedEntries.isNotEmpty()) {
                     Text(
-                        "已屏蔽 (${dislikedKeys.size})",
+                        "已屏蔽 (${dislikedEntries.size})",
                         color = palette.textSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier
@@ -188,16 +263,24 @@ fun ForYouScreen(
                             contentAlignment = Alignment.Center
                         ) { Icon(Icons.Rounded.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(32.dp)) }
                         Text("暂无推荐内容", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text("导入支持搜索的平台插件后，将根据你的喜欢与歌单生成推荐", color = palette.textSecondary, fontSize = 13.sp)
-                        Button(
-                            onClick = onGoSettings,
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
-                            shape = RoundedCornerShape(20.dp)
-                        ) { Text("管理插件") }
+                        Text("导入支持搜索的平台插件，或在「推荐设置」检查召回平台勾选", color = palette.textSecondary, fontSize = 13.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = { showTasteSettings = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.accent),
+                                shape = RoundedCornerShape(20.dp)
+                            ) { Text("推荐筛选") }
+                            Button(
+                                onClick = onGoSettings,
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
+                                shape = RoundedCornerShape(20.dp)
+                            ) { Text("管理插件") }
+                        }
                     }
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = (bottomInsetDp + 120).dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -218,15 +301,10 @@ fun ForYouScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    val srcText = buildList {
-                                        if (useLiked) add("红心")
-                                        if (usePlaylists) add("歌单")
-                                        if (useHistory) add("常听")
-                                    }.joinToString(" · ").ifEmpty { "默认热门" }
-                                    Text("参考源：$srcText（推荐漫游已启用）", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("点击管理参考数据源与不感兴趣列表", color = palette.textSecondary, fontSize = 11.sp)
+                                    Text(summaryText, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                                    Text("已开启跨平台已收藏去重与推荐漫游续播 · 点击精细配置", color = palette.textSecondary, fontSize = 11.sp)
                                 }
-                                Text("管理 ›", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("筛选 ›", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 Row(
@@ -248,7 +326,7 @@ fun ForYouScreen(
                                     modifier = Modifier
                                         .weight(1f).height(38.dp).clip(RoundedCornerShape(12.dp)).background(palette.surfaceElevated)
                                         .border(0.6.dp, palette.hairlineStrong, RoundedCornerShape(12.dp))
-                                        .clickable { if (!loading) refresh() },
+                                        .clickable { if (!loading) refresh(force = true) },
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -269,7 +347,7 @@ fun ForYouScreen(
                                     Text("基于口味相似召回", color = palette.textMuted, fontSize = 11.sp)
                                 }
                                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(recPlaylists, key = { "${it.playlist.provider}:${it.playlist.id}" }) { item ->
+                                    itemsIndexed(recPlaylists, key = { idx, item -> "rp:${item.playlist.provider}:${item.playlist.id}:$idx" }) { _, item ->
                                         Column(
                                             modifier = Modifier.width(126.dp).clickable { onOpenDetail(DetailRouteTarget.PlaylistTarget(item.playlist)) },
                                             verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -303,6 +381,10 @@ fun ForYouScreen(
                                     generateBatch().first.map { it.song }
                                 }
                             },
+                            onPlayNext = {
+                                runtime.player.playNext(entry.song)
+                                runtime.showToast("已加入下一首播放")
+                            },
                             onToggleLike = { runtime.toggleLike(entry.song) },
                             onAddToPlaylist = { runtime.openPlaylistPicker(entry.song) },
                             trailingExtra = {
@@ -320,57 +402,20 @@ fun ForYouScreen(
         }
 
         if (showTasteSettings) {
-            CenteredModalContainer(title = "推荐数据源设置", onDismiss = { showTasteSettings = false }) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TasteToggleRow("参考「我喜欢的音乐」", "基于本地红心歌曲歌手召回", useLiked) { runtime.setTasteUseLiked(it) }
-                    TasteToggleRow("参考「本地歌单」", "融合自建本地歌单内的曲风", usePlaylists) { runtime.setTasteUsePlaylists(it) }
-                    TasteToggleRow("参考「最近常听」", "结合历史播放偏好动态调整", useHistory) { runtime.setTasteUseHistory(it) }
-                    Text(
-                        "管理已屏蔽歌曲 (${dislikedKeys.size})",
-                        color = palette.accent,
-                        fontSize = 13.sp,
-                        modifier = Modifier.clickable {
-                            showTasteSettings = false
-                            showDislikedModal = true
-                        }.padding(vertical = 6.dp)
-                    )
-                }
-            }
+            TasteSettingsModal(
+                runtime = runtime,
+                onOpenDisliked = { showDislikedModal = true },
+                onDismiss = { showTasteSettings = false }
+            )
         }
 
         if (showDislikedModal) {
-            CenteredModalContainer(title = "已屏蔽歌曲 (${dislikedKeys.size})", onDismiss = { showDislikedModal = false }) {
-                if (dislikedKeys.isEmpty()) Text("暂无屏蔽记录", color = palette.textMuted, fontSize = 13.sp)
-                else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(dislikedKeys.toList()) { key ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.surfaceElevated).padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(key, color = palette.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("移除", color = palette.accent, fontSize = 12.sp, modifier = Modifier.clickable {
-                                runtime.toggleDislike(Song(id = key.substringAfter(":"), provider = key.substringBefore(":"), title = ""))
-                            }.padding(horizontal = 6.dp, vertical = 2.dp))
-                        }
-                    }
-                }
-            }
+            DislikedSongsModal(
+                entries = dislikedEntries,
+                onRemove = { runtime.removeDislikedByKey(it) },
+                onClearAll = { runtime.clearDisliked() },
+                onDismiss = { showDislikedModal = false }
+            )
         }
-    }
-}
-
-@Composable
-private fun TasteToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val palette = LocalCodaPalette.current
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = palette.textSecondary, fontSize = 11.sp)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
-        )
     }
 }

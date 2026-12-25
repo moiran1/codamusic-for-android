@@ -133,7 +133,7 @@ object LyricParser {
             val match = aux.minByOrNull { kotlin.math.abs(it.startMs - line.startMs) } ?: continue
             val clean = match.text.trim()
             if (clean.isEmpty() || clean == "//") continue
-            if (kotlin.math.abs(match.startMs - line.startMs) <= 850L) {
+            if (kotlin.math.abs(match.startMs - line.startMs) <= 1200L) {
                 target[i] = assign(line, clean)
             }
         }

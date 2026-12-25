@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.coda.android.AppRuntime
 import com.coda.android.core.model.DetailRouteTarget
 import com.coda.android.core.model.NavTabId
+import com.coda.android.ui.components.LoginModal
 import com.coda.android.ui.components.MiniPlayerBar
 import com.coda.android.ui.components.PlaylistPickerModal
 import com.coda.android.ui.components.WebLoginDialog
@@ -72,21 +74,28 @@ fun MainShellScreen(runtime: AppRuntime) {
     val animEnabled by runtime.transitionAnimEnabled.collectAsState()
     val playerUi by runtime.player.uiState.collectAsState()
     val pickerSong by runtime.pickerSong.collectAsState()
+    val batchPickerSongs by runtime.batchPickerSongs.collectAsState()
     val localPlaylists by runtime.localPlaylists.collectAsState()
     val webSession by runtime.webSession.collectAsState()
+    val showLoginModal by runtime.showLoginModal.collectAsState()
 
-    var activeTab by remember { mutableStateOf(NavTabId.HOME) }
+    var activeTab by remember { mutableStateOf(navOrder.firstOrNull() ?: NavTabId.HOME) }
     var inLibrarySub by remember { mutableStateOf(false) }
     var inSettingsSub by remember { mutableStateOf(false) }
     val detailStack = remember { mutableStateListOf<DetailRouteTarget>() }
     var showNowPlaying by remember { mutableStateOf(false) }
 
+    // 提升一级页滚动位置至主壳：切回首页/为你推荐时瞬时恢复原位，零刷新
+    val homeListState = rememberLazyListState()
+    val forYouListState = rememberLazyListState()
+
     val inSubPage = (activeTab == NavTabId.LIBRARY && inLibrarySub) || (activeTab == NavTabId.SETTINGS && inSettingsSub)
     val currentDetail = detailStack.lastOrNull()
 
-    BackHandler(enabled = showNowPlaying || detailStack.isNotEmpty() || pickerSong != null) {
+    BackHandler(enabled = showNowPlaying || detailStack.isNotEmpty() || pickerSong != null || batchPickerSongs.isNotEmpty() || showLoginModal) {
         when {
-            pickerSong != null -> runtime.closePlaylistPicker()
+            showLoginModal -> runtime.dismissLoginModal()
+            pickerSong != null || batchPickerSongs.isNotEmpty() -> runtime.closePlaylistPicker()
             showNowPlaying -> showNowPlaying = false
             detailStack.isNotEmpty() -> detailStack.removeAt(detailStack.lastIndex)
         }
@@ -110,6 +119,7 @@ fun MainShellScreen(runtime: AppRuntime) {
                 when (activeTab) {
                     NavTabId.HOME -> HomeScreen(
                         runtime = runtime,
+                        listState = homeListState,
                         bottomInsetDp = layout.contentBottomInsetDp,
                         onOpenDetail = { detailStack.add(it) },
                         onGoSettings = {
@@ -119,6 +129,7 @@ fun MainShellScreen(runtime: AppRuntime) {
                     )
                     NavTabId.FOR_YOU -> ForYouScreen(
                         runtime = runtime,
+                        listState = forYouListState,
                         bottomInsetDp = layout.contentBottomInsetDp,
                         onOpenDetail = { detailStack.add(it) },
                         onGoSettings = {
@@ -374,7 +385,8 @@ fun MainShellScreen(runtime: AppRuntime) {
 
         pickerSong?.let { s ->
             PlaylistPickerModal(
-                song = s,
+                title = "添加到本地歌单",
+                subtitle = "${s.title} · ${s.artistText}",
                 playlists = localPlaylists,
                 onPick = { pl ->
                     runtime.addSongToPlaylist(pl.id, s)
@@ -386,6 +398,32 @@ fun MainShellScreen(runtime: AppRuntime) {
                     runtime.closePlaylistPicker()
                 },
                 onDismiss = { runtime.closePlaylistPicker() }
+            )
+        }
+
+        if (batchPickerSongs.isNotEmpty()) {
+            PlaylistPickerModal(
+                title = "批量添加到本地歌单",
+                subtitle = "已选 ${batchPickerSongs.size} 首歌曲",
+                playlists = localPlaylists,
+                onPick = { pl ->
+                    runtime.addSongsToPlaylist(pl.id, batchPickerSongs)
+                    runtime.closePlaylistPicker()
+                },
+                onCreateQuick = {
+                    val pl = runtime.createLocalPlaylist("新建歌单 ${localPlaylists.size + 1}")
+                    runtime.addSongsToPlaylist(pl.id, batchPickerSongs)
+                    runtime.closePlaylistPicker()
+                },
+                onDismiss = { runtime.closePlaylistPicker() }
+            )
+        }
+
+        if (showLoginModal) {
+            LoginModal(
+                runtime = runtime,
+                initialProvider = runtime.loginInitialProvider,
+                onDismiss = { runtime.dismissLoginModal() }
             )
         }
 

@@ -111,6 +111,17 @@ enum class AudioQuality(val apiValue: String, val label: String) {
     }
 }
 
+enum class SourceSelectionMode(val apiValue: String, val label: String) {
+    AUTO("auto", "自动智能"),
+    OFFICIAL_ONLY("official", "仅官方插件"),
+    LX_ONLY("lx", "仅自定义音源");
+
+    companion object {
+        fun fromRaw(raw: String?): SourceSelectionMode =
+            entries.firstOrNull { it.apiValue.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
 enum class PlayMode(val label: String) {
     SEQUENTIAL("顺序播放"),
     SHUFFLE("随机播放"),
@@ -177,6 +188,9 @@ data class AccountRecord(
     val nickname: String = "",
     val avatarUrl: String = "",
     val userId: String = "",
+    val credentialsJson: String = "",
+    val membershipName: String = "",
+    val isMember: Boolean = false,
     val updatedAt: Long = 0L
 )
 
@@ -255,9 +269,66 @@ data class PlayStatEntry(
     val title: String,
     val artist: String = "",
     val provider: String = "",
+    val albumName: String = "",
     val coverUrl: String? = null,
     val playCount: Int = 0,
     val listenMs: Long = 0L
+)
+
+@Serializable
+data class DislikedSongEntry(
+    val key: String,
+    val signature: String,
+    val title: String,
+    val artists: List<String> = emptyList(),
+    val provider: String = "",
+    val coverUrl: String? = null,
+    val dislikedAt: Long = 0L
+)
+
+@Serializable
+data class TastePreferenceConfig(
+    val includeLocalLiked: Boolean = true,
+    val dedupLocalLiked: Boolean = true,
+    val includePlatformLiked: Boolean = false,
+    val dedupPlatformLiked: Boolean = false,
+    val useListeningStats: Boolean = true,
+    val localPlaylistSeedMode: String = "all",
+    val selectedLocalSeedPlaylistIds: List<String> = emptyList(),
+    val localPlaylistDedupMode: String = "all",
+    val selectedLocalDedupPlaylistIds: List<String> = emptyList(),
+    val platformPlaylistSeedMode: String = "none",
+    val selectedPlatformSeedPlaylistKeys: List<String> = emptyList(),
+    val platformPlaylistDedupMode: String = "none",
+    val selectedPlatformDedupPlaylistKeys: List<String> = emptyList(),
+    val recallPlatformMode: String = "all",
+    val selectedRecallPlatformIds: List<String> = emptyList()
+)
+
+@Serializable
+data class PersistedPlayerState(
+    val queue: List<Song> = emptyList(),
+    val currentIndex: Int = -1,
+    val positionMs: Long = 0L,
+    val playMode: PlayMode = PlayMode.SEQUENTIAL,
+    val playbackSpeed: Float = 1f,
+    val volume: Float = 1f,
+    val desiredQuality: AudioQuality = AudioQuality.LOSSLESS,
+    val sourceMode: SourceSelectionMode = SourceSelectionMode.AUTO
+)
+
+@Serializable
+data class DailyListenRecord(
+    val dateKey: String,
+    val playCount: Int = 0,
+    val listenMs: Long = 0L
+)
+
+@Serializable
+data class PlatformPlayRankItem(
+    val song: Song,
+    val playCount: Int = 0,
+    val score: Int = 0
 )
 
 @Serializable
@@ -335,8 +406,8 @@ data class WebSessionRequest(
     val title: String = "网页登录",
     val url: String,
     val cookieDomains: List<String> = emptyList(),
-    val targetCookies: List<String> = emptyList(),
-    val closeOnUrlContains: String? = null,
+    val finishCookies: List<String> = emptyList(),
+    val finishUrlPrefixes: List<String> = emptyList(),
     val userAgent: String? = null,
-    val onDone: (cookies: Map<String, String>, finalUrl: String, cancelled: Boolean) -> Unit
+    val onDone: (cookies: List<Triple<String, String, String>>, finalUrl: String, cancelled: Boolean) -> Unit
 )

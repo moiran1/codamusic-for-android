@@ -129,20 +129,22 @@ fun FluidAmbientBackground(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val maxDim = maxOf(w, h)
+            if (w < 1f || h < 1f) return@Canvas
+            val maxDim = maxOf(w, h).coerceAtLeast(1f)
 
             // 光斑 1：主色左上/中偏左缓慢呼吸
             val p1 = Offset(
                 x = w * (0.28f + 0.14f * sin(phase)),
                 y = h * (0.28f + 0.10f * cos(phase * 0.8f))
             )
+            val r1 = (maxDim * 0.72f).coerceAtLeast(1f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(c1.copy(alpha = 0.88f), c1.copy(alpha = 0.25f), Color.Transparent),
                     center = p1,
-                    radius = maxDim * 0.72f
+                    radius = r1
                 ),
-                radius = maxDim * 0.72f,
+                radius = r1,
                 center = p1
             )
 
@@ -151,13 +153,14 @@ fun FluidAmbientBackground(
                 x = w * (0.76f + 0.14f * cos(phase * 0.9f)),
                 y = h * (0.62f + 0.12f * sin(phase * 1.1f))
             )
+            val r2 = (maxDim * 0.78f).coerceAtLeast(1f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(c2.copy(alpha = 0.82f), c2.copy(alpha = 0.22f), Color.Transparent),
                     center = p2,
-                    radius = maxDim * 0.78f
+                    radius = r2
                 ),
-                radius = maxDim * 0.78f,
+                radius = r2,
                 center = p2
             )
 
@@ -166,13 +169,14 @@ fun FluidAmbientBackground(
                 x = w * (0.60f - 0.18f * sin(phase * 0.7f)),
                 y = h * (0.20f + 0.14f * cos(phase))
             )
+            val r3 = (maxDim * 0.58f).coerceAtLeast(1f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(c3.copy(alpha = 0.65f), Color.Transparent),
                     center = p3,
-                    radius = maxDim * 0.58f
+                    radius = r3
                 ),
-                radius = maxDim * 0.58f,
+                radius = r3,
                 center = p3
             )
 
@@ -207,20 +211,23 @@ fun CoverHeroGradientBackground(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
+            if (w < 1f || h < 1f) return@Canvas
+            val maxDim = maxOf(w, h).coerceAtLeast(1f)
+            val rad = (maxDim * 0.65f).coerceAtLeast(1f)
             drawRect(
                 brush = Brush.linearGradient(
                     colors = listOf(c1.copy(alpha = 0.90f), c2.copy(alpha = 0.65f), fallbackBg),
                     start = Offset(0f, 0f),
-                    end = Offset(w * 0.9f, h)
+                    end = Offset((w * 0.9f).coerceAtLeast(1f), h.coerceAtLeast(1f))
                 )
             )
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(c1.copy(alpha = 0.55f), Color.Transparent),
                     center = Offset(w * 0.22f, h * 0.28f),
-                    radius = maxOf(w, h) * 0.65f
+                    radius = rad
                 ),
-                radius = maxOf(w, h) * 0.65f,
+                radius = rad,
                 center = Offset(w * 0.22f, h * 0.28f)
             )
             drawRect(

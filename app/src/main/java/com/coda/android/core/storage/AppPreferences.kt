@@ -1,18 +1,25 @@
 package com.coda.android.core.storage
 
 import android.content.Context
+import com.coda.android.core.app.createTastePreferenceFromMode
+import com.coda.android.core.app.songSignature
 import com.coda.android.core.model.AccountRecord
 import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.AudioQuality
+import com.coda.android.core.model.DailyListenRecord
+import com.coda.android.core.model.DislikedSongEntry
 import com.coda.android.core.model.DownloadedTrackRecord
 import com.coda.android.core.model.InstalledPluginRecord
 import com.coda.android.core.model.LocalPlaylist
 import com.coda.android.core.model.LxScriptRecord
 import com.coda.android.core.model.NavLayoutMode
 import com.coda.android.core.model.NavTabId
+import com.coda.android.core.model.PersistedPlayerState
 import com.coda.android.core.model.PlayHistoryEntry
 import com.coda.android.core.model.PlayStatEntry
 import com.coda.android.core.model.Song
+import com.coda.android.core.model.SourceSelectionMode
+import com.coda.android.core.model.TastePreferenceConfig
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -23,6 +30,22 @@ class AppPreferences(context: Context) {
     var themeId: AppThemeId
         get() = AppThemeId.fromRaw(prefs.getString("theme_id", "CORAL"))
         set(value) = prefs.edit().putString("theme_id", value.name).apply()
+
+    var followSystemTheme: Boolean
+        get() = prefs.getBoolean("follow_system_theme", false)
+        set(value) = prefs.edit().putBoolean("follow_system_theme", value).apply()
+
+    var fluidBgEnabled: Boolean
+        get() = prefs.getBoolean("fluid_bg_enabled", true)
+        set(value) = prefs.edit().putBoolean("fluid_bg_enabled", value).apply()
+
+    var showVolumeSlider: Boolean
+        get() = prefs.getBoolean("show_volume_slider", true)
+        set(value) = prefs.edit().putBoolean("show_volume_slider", value).apply()
+
+    var sourceMode: SourceSelectionMode
+        get() = SourceSelectionMode.fromRaw(prefs.getString("source_mode", "auto"))
+        set(value) = prefs.edit().putString("source_mode", value.apiValue).apply()
 
     var navLayoutMode: NavLayoutMode
         get() = NavLayoutMode.fromRaw(prefs.getString("nav_layout_mode", "floating_dock"))
@@ -108,6 +131,46 @@ class AppPreferences(context: Context) {
     var dislikedKeys: Set<String>
         get() = readJson<List<String>>("disliked_keys", emptyList()).toSet()
         set(value) = writeJson("disliked_keys", value.toList())
+
+    var dislikedEntries: List<DislikedSongEntry>
+        get() {
+            val saved = readJson<List<DislikedSongEntry>>("disliked_entries", emptyList())
+            if (saved.isNotEmpty()) return saved
+            // 自动迁移旧版 dislikedKeys 字符串列表
+            return dislikedKeys.map { k ->
+                val prov = k.substringBefore(":", "")
+                val id = k.substringAfter(":", k)
+                DislikedSongEntry(key = k, signature = songSignature(id, emptyList()), title = id, provider = prov)
+            }
+        }
+        set(value) {
+            writeJson("disliked_entries", value.take(500))
+            dislikedKeys = value.map { it.key }.toSet()
+        }
+
+    var tastePreference: TastePreferenceConfig
+        get() = readJson("taste_preference", createTastePreferenceFromMode("local"))
+        set(value) = writeJson("taste_preference", value)
+
+    var persistedPlayerState: PersistedPlayerState?
+        get() = prefs.getString("persisted_player_state", null)?.let {
+            runCatching { json.decodeFromString<PersistedPlayerState>(it) }.getOrNull()
+        }
+        set(value) {
+            if (value == null) prefs.edit().remove("persisted_player_state").apply()
+            else writeJson("persisted_player_state", value)
+        }
+
+    var dailyListenRecords: List<DailyListenRecord>
+        get() = readJson("daily_listen_records", emptyList())
+        set(value) = writeJson("daily_listen_records", value.takeLast(40))
+
+    var hourlyListenCounts: List<Int>
+        get() {
+            val raw = readJson("hourly_listen_counts", emptyList<Int>())
+            return if (raw.size == 24) raw else List(24) { raw.getOrElse(it) { 0 } }
+        }
+        set(value) = writeJson("hourly_listen_counts", List(24) { value.getOrElse(it) { 0 } })
 
     var localPlaylists: List<LocalPlaylist>
         get() = readJson("local_playlists", emptyList())

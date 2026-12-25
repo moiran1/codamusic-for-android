@@ -1,5 +1,8 @@
 package com.coda.android.core.plugins
 
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URI
 
 data class CookieEntry(
@@ -10,13 +13,57 @@ data class CookieEntry(
     val expires: Long? = null
 )
 
-class CookieJar {
+class CookieJar(private val prefs: SharedPreferences? = null) {
     private val entries = mutableListOf<CookieEntry>()
+
+    init {
+        load()
+    }
+
+    private fun load() {
+        val raw = prefs?.getString(KEY_COOKIES, null) ?: return
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("name")
+                if (name.isBlank()) continue
+                entries.add(
+                    CookieEntry(
+                        name = name,
+                        value = o.optString("value"),
+                        domain = normalizeDomain(o.optString("domain")),
+                        path = o.optString("path", "/"),
+                        expires = if (o.has("expires") && !o.isNull("expires")) o.optLong("expires") else null
+                    )
+                )
+            }
+        }
+    }
+
+    private fun persist() {
+        val p = prefs ?: return
+        runCatching {
+            val arr = JSONArray()
+            for (c in entries) {
+                arr.put(
+                    JSONObject()
+                        .put("name", c.name)
+                        .put("value", c.value)
+                        .put("domain", c.domain)
+                        .put("path", c.path)
+                        .apply { c.expires?.let { put("expires", it) } }
+                )
+            }
+            p.edit().putString(KEY_COOKIES, arr.toString()).apply()
+        }
+    }
 
     @Synchronized
     fun list(domain: String? = null): List<CookieEntry> {
         val nowSec = System.currentTimeMillis() / 1000L
-        entries.removeAll { it.expires != null && it.expires in 1..nowSec }
+        val removed = entries.removeAll { it.expires != null && it.expires in 1..nowSec }
+        if (removed) persist()
         if (domain.isNullOrBlank()) return entries.toList()
         val norm = normalizeDomain(domain)
         return entries.filter { domainMatches(norm, normalizeDomain(it.domain)) }
@@ -28,18 +75,22 @@ class CookieJar {
         val normDomain = normalizeDomain(entry.domain)
         entries.removeAll { it.name == entry.name && normalizeDomain(it.domain) == normDomain }
         entries.add(entry.copy(domain = normDomain))
+        persist()
     }
 
     @Synchronized
     fun remove(name: String? = null, domain: String? = null) {
-        if (name == null && domain == null) {
+        val changed = if (name == null && domain == null) {
+            val had = entries.isNotEmpty()
             entries.clear()
-            return
+            had
+        } else {
+            val norm = domain?.let(::normalizeDomain)
+            entries.removeAll {
+                (name == null || it.name == name) && (norm == null || normalizeDomain(it.domain) == norm)
+            }
         }
-        val norm = domain?.let(::normalizeDomain)
-        entries.removeAll {
-            (name == null || it.name == name) && (norm == null || normalizeDomain(it.domain) == norm)
-        }
+        if (changed) persist()
     }
 
     @Synchronized
@@ -51,6 +102,7 @@ class CookieJar {
     @Synchronized
     fun applySetCookieHeaders(url: String, headers: List<String>) {
         val defaultDomain = extractHost(url) ?: ""
+        var dirty = false
         for (raw in headers) {
             val parts = raw.split(';').map(String::trim)
             if (parts.isEmpty()) continue
@@ -71,11 +123,16 @@ class CookieJar {
                 if (ak == "path" && av.isNotBlank()) path = av
             }
             if (value.isEmpty()) {
-                remove(name, domain)
+                entries.removeAll { it.name == name && normalizeDomain(it.domain) == normalizeDomain(domain) }
+                dirty = true
             } else {
-                set(CookieEntry(name = name, value = value, domain = domain, path = path))
+                val normDomain = normalizeDomain(domain)
+                entries.removeAll { it.name == name && normalizeDomain(it.domain) == normDomain }
+                entries.add(CookieEntry(name = name, value = value, domain = normDomain, path = path))
+                dirty = true
             }
         }
+        if (dirty) persist()
     }
 
     private fun extractHost(url: String): String? = try {
@@ -89,5 +146,9 @@ class CookieJar {
     private fun domainMatches(host: String, cookieDomain: String): Boolean {
         if (cookieDomain.isEmpty()) return false
         return host == cookieDomain || host.endsWith(".$cookieDomain")
+    }
+
+    companion object {
+        private const val KEY_COOKIES = "saved_cookies_json"
     }
 }

@@ -1,7 +1,7 @@
 package com.coda.android.core.player
 
+import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
@@ -15,13 +15,18 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.coda.android.core.model.AudioQuality
+import com.coda.android.core.model.PersistedPlayerState
 import com.coda.android.core.model.PlayMode
 import com.coda.android.core.model.PlaybackStatus
 import com.coda.android.core.model.Song
+import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.model.TimedLyricLine
 import com.coda.android.core.plugins.PluginManager
 import com.coda.android.core.plugins.ResolvedAudioStream
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,6 +42,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 private const val RESOLVED_CACHE_TTL_MS = 15L * 60L * 1000L
+private const val MAX_CONSECUTIVE_FAILURES = 5
+private const val PERSIST_TICK_INTERVAL_MS = 5_000L
 
 data class PlayerUiState(
     val status: PlaybackStatus = PlaybackStatus.IDLE,
@@ -46,6 +53,7 @@ data class PlayerUiState(
     val playMode: PlayMode = PlayMode.SEQUENTIAL,
     val durationMs: Long = 0L,
     val desiredQuality: AudioQuality = AudioQuality.LOSSLESS,
+    val sourceMode: SourceSelectionMode = SourceSelectionMode.AUTO,
     val activeSourceLabel: String = "",
     val lyrics: List<TimedLyricLine> = emptyList(),
     val lyricOffsetMs: Long = 0L,
@@ -76,7 +84,8 @@ class PlayerController(
     private val cacheManager: AudioCacheManager,
     private val resolveLocalDownload: (String) -> File? = { null },
     private val onTrackStarted: (Song) -> Unit,
-    private val onTrackPlayedMs: (Song, Long) -> Unit
+    private val onTrackPlayedMs: (Song, Long) -> Unit,
+    private val onPersistState: (PersistedPlayerState) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -87,25 +96,28 @@ class PlayerController(
     val progressState: StateFlow<PlayerProgressState> = _progressState.asStateFlow()
 
     private var exoPlayer: ExoPlayer? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var sessionBindAttempted = false
     private var progressJob: Job? = null
     private var prefetchJob: Job? = null
     private var fadeJob: Job? = null
     private var sleepJob: Job? = null
-    private var serviceStarted = false
 
     private var loadGeneration = 0
     private val failedLabels = mutableSetOf<String>()
     private val resolvedCache = ConcurrentHashMap<String, CachedResolvedStream>()
     private var lastSeekAtMs = 0L
+    private var lastPersistWallMs = 0L
     private var currentListenAccumMs = 0L
     private var lastListenTickWallMs = 0L
     private var targetVolume = 1f
     private var isAutoFetchingMore = false
+    private var consecutiveFailures = 0
 
     var onNeedMoreAutoTracks: (suspend () -> List<Song>)? = null
 
     /**
-     * 提供全局唯一 ExoPlayer 实例（同时供 PlaybackService ForwardingPlayer 绑定系统媒控/锁屏/蓝牙）。
+     * 全局唯一 ExoPlayer 实例（供 PlaybackService ForwardingPlayer 复用）。
      */
     fun getOrCreateExoPlayer(): ExoPlayer {
         exoPlayer?.let { return it }
@@ -136,17 +148,21 @@ class PlayerController(
                                     clearSleepTimer()
                                     pause()
                                     _uiState.update { it.copy(status = PlaybackStatus.PAUSED, isBuffering = false) }
+                                    persistNow()
                                 } else {
                                     next(fromAuto = true)
                                 }
                             }
                             Player.STATE_BUFFERING -> _uiState.update { it.copy(isBuffering = true, durationMs = dur) }
-                            Player.STATE_READY -> _uiState.update {
-                                it.copy(
-                                    isBuffering = false,
-                                    durationMs = dur,
-                                    status = if (playWhenReady) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED
-                                )
+                            Player.STATE_READY -> {
+                                consecutiveFailures = 0
+                                _uiState.update {
+                                    it.copy(
+                                        isBuffering = false,
+                                        durationMs = dur,
+                                        status = if (playWhenReady) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED
+                                    )
+                                }
                             }
                             else -> _uiState.update { it.copy(isBuffering = buffering) }
                         }
@@ -155,6 +171,7 @@ class PlayerController(
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (isPlaying) {
+                            consecutiveFailures = 0
                             lastListenTickWallMs = System.currentTimeMillis()
                             _uiState.update { it.copy(status = PlaybackStatus.PLAYING, isBuffering = false, errorMessage = "") }
                             startProgressTicker()
@@ -165,6 +182,7 @@ class PlayerController(
                             if (st == PlaybackStatus.PLAYING) {
                                 _uiState.update { it.copy(status = PlaybackStatus.PAUSED) }
                             }
+                            persistNow()
                         }
                         syncProgressNow()
                     }
@@ -176,13 +194,7 @@ class PlayerController(
                             failedLabels.add(label)
                             retryNextSource()
                         } else {
-                            _uiState.update {
-                                it.copy(
-                                    status = PlaybackStatus.ERROR,
-                                    isBuffering = false,
-                                    errorMessage = error.message ?: "播放失败"
-                                )
-                            }
+                            handleTrackTotalFailure(error.message ?: "播放失败")
                         }
                     }
                 })
@@ -191,15 +203,80 @@ class PlayerController(
         return p
     }
 
-    private fun ensureServiceStarted() {
-        if (serviceStarted) return
-        serviceStarted = true
+    /**
+     * 安全绑定 Media3 MediaSessionService：绝不手动调用 startForegroundService，
+     * 彻底根治 Android 12+/卓易通 ForegroundServiceDidNotStartInTimeException 闪退。
+     */
+    private fun ensureMediaSessionBound() {
+        if (sessionBindAttempted) return
+        sessionBindAttempted = true
         runCatching {
-            val intent = Intent(context, PlaybackService::class.java)
-            ContextCompat.startForegroundService(context, intent)
-        }.onFailure {
-            runCatching { context.startService(Intent(context, PlaybackService::class.java)) }
+            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+            val future = MediaController.Builder(context, token).buildAsync()
+            future.addListener({
+                runCatching { future.get() }
+            }, ContextCompat.getMainExecutor(context))
+            controllerFuture = future
+        }.onFailure { e ->
+            sessionBindAttempted = false
+            pluginManager.log("player", "warn", "绑定媒体会话失败：${e.message}")
         }
+    }
+
+    fun restorePersistedState(state: PersistedPlayerState) {
+        if (state.queue.isEmpty()) {
+            targetVolume = state.volume.coerceIn(0f, 1f)
+            _uiState.update {
+                it.copy(
+                    playMode = state.playMode,
+                    playbackSpeed = state.playbackSpeed.coerceIn(0.5f, 2f),
+                    volume = targetVolume,
+                    desiredQuality = state.desiredQuality,
+                    sourceMode = state.sourceMode
+                )
+            }
+            return
+        }
+        val idx = state.currentIndex.coerceIn(0, state.queue.lastIndex)
+        val song = state.queue[idx]
+        targetVolume = state.volume.coerceIn(0f, 1f)
+        _uiState.update {
+            it.copy(
+                status = PlaybackStatus.PAUSED,
+                queue = state.queue,
+                currentIndex = idx,
+                currentSong = song,
+                durationMs = song.durationMs,
+                playMode = state.playMode,
+                playbackSpeed = state.playbackSpeed.coerceIn(0.5f, 2f),
+                volume = targetVolume,
+                desiredQuality = state.desiredQuality,
+                sourceMode = state.sourceMode
+            )
+        }
+        _progressState.value = PlayerProgressState(
+            positionMs = state.positionMs.coerceAtLeast(0L),
+            durationMs = song.durationMs,
+            wallClockMs = System.currentTimeMillis()
+        )
+        loadLyricsAsync(song, loadGeneration)
+    }
+
+    fun persistNow() {
+        val st = _uiState.value
+        onPersistState(
+            PersistedPlayerState(
+                queue = st.queue.take(300),
+                currentIndex = st.currentIndex,
+                positionMs = _progressState.value.positionMs.coerceAtLeast(0L),
+                playMode = st.playMode,
+                playbackSpeed = st.playbackSpeed,
+                volume = targetVolume,
+                desiredQuality = st.desiredQuality,
+                sourceMode = st.sourceMode
+            )
+        )
+        lastPersistWallMs = System.currentTimeMillis()
     }
 
     private fun startProgressTicker() {
@@ -207,6 +284,10 @@ class PlayerController(
         progressJob = scope.launch {
             while (true) {
                 syncProgressNow()
+                val now = System.currentTimeMillis()
+                if (exoPlayer?.isPlaying == true && now - lastPersistWallMs >= PERSIST_TICK_INTERVAL_MS) {
+                    persistNow()
+                }
                 delay(250L)
             }
         }
@@ -234,8 +315,48 @@ class PlayerController(
         }
     }
 
+    private fun handleTrackTotalFailure(message: String) {
+        consecutiveFailures += 1
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            pluginManager.log("player", "error", "连续失败 $consecutiveFailures 首，已触发保护暂停")
+            _uiState.update {
+                it.copy(
+                    status = PlaybackStatus.ERROR,
+                    isBuffering = false,
+                    errorMessage = "连续 $consecutiveFailures 首播放失败，已自动暂停（请检查网络或音源）"
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                status = PlaybackStatus.ERROR,
+                isBuffering = false,
+                errorMessage = message
+            )
+        }
+    }
+
     fun setQuality(quality: AudioQuality) {
         _uiState.update { it.copy(desiredQuality = quality) }
+        persistNow()
+    }
+
+    fun setQualityAndReload(quality: AudioQuality) {
+        val old = _uiState.value.desiredQuality
+        _uiState.update { it.copy(desiredQuality = quality) }
+        persistNow()
+        val song = _uiState.value.currentSong ?: return
+        if (old != quality && (_uiState.value.status == PlaybackStatus.PLAYING || _uiState.value.status == PlaybackStatus.PAUSED)) {
+            resolvedCache.remove("${song.stableKey}:${quality.apiValue}")
+            loadCurrent(resetFailed = true, startPositionMs = _progressState.value.positionMs)
+        }
+    }
+
+    fun setSourceMode(mode: SourceSelectionMode) {
+        _uiState.update { it.copy(sourceMode = mode) }
+        resolvedCache.clear()
+        persistNow()
     }
 
     fun setFadeDurationMs(ms: Long) {
@@ -246,6 +367,7 @@ class PlayerController(
         val clamped = speed.coerceIn(0.5f, 2.0f)
         exoPlayer?.setPlaybackSpeed(clamped)
         _uiState.update { it.copy(playbackSpeed = clamped) }
+        persistNow()
     }
 
     fun setVolume(volume: Float) {
@@ -253,6 +375,7 @@ class PlayerController(
         targetVolume = clamped
         exoPlayer?.volume = clamped
         _uiState.update { it.copy(volume = clamped) }
+        persistNow()
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
@@ -295,18 +418,85 @@ class PlayerController(
 
     fun cyclePlayMode() {
         _uiState.update { it.copy(playMode = it.playMode.next()) }
+        persistNow()
     }
 
     fun appendToQueue(song: Song) {
         val q = _uiState.value.queue
         if (q.none { it.stableKey == song.stableKey }) {
             _uiState.update { it.copy(queue = q + song) }
+            persistNow()
         }
+    }
+
+    fun playNext(song: Song) {
+        val st = _uiState.value
+        if (st.queue.isEmpty() || st.currentIndex < 0) {
+            playQueue(listOf(song), 0)
+            return
+        }
+        val existingIdx = st.queue.indexOfFirst { it.stableKey == song.stableKey }
+        val mutable = st.queue.toMutableList()
+        var cur = st.currentIndex
+        if (existingIdx == cur) return
+        if (existingIdx >= 0) {
+            mutable.removeAt(existingIdx)
+            if (existingIdx < cur) cur -= 1
+        }
+        val insertIdx = (cur + 1).coerceIn(0, mutable.size)
+        mutable.add(insertIdx, song)
+        _uiState.update { it.copy(queue = mutable, currentIndex = cur) }
+        persistNow()
+    }
+
+    fun clearQueue() {
+        flushListenTime()
+        prefetchJob?.cancel()
+        cacheManager.cancelActivePrefetch()
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
+        _uiState.update {
+            it.copy(
+                status = PlaybackStatus.IDLE,
+                currentSong = null,
+                queue = emptyList(),
+                currentIndex = -1,
+                durationMs = 0L,
+                lyrics = emptyList(),
+                activeSourceLabel = "",
+                isBuffering = false,
+                errorMessage = ""
+            )
+        }
+        _progressState.value = PlayerProgressState(0L, 0L, System.currentTimeMillis())
+        persistNow()
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val q = _uiState.value.queue.toMutableList()
+        if (fromIndex !in q.indices || toIndex !in q.indices || fromIndex == toIndex) return
+        val item = q.removeAt(fromIndex)
+        q.add(toIndex, item)
+        val cur = _uiState.value.currentIndex
+        val newCur = when {
+            cur == fromIndex -> toIndex
+            fromIndex < cur && toIndex >= cur -> cur - 1
+            fromIndex > cur && toIndex <= cur -> cur + 1
+            else -> cur
+        }
+        _uiState.update { it.copy(queue = q, currentIndex = newCur, currentSong = q.getOrNull(newCur)) }
+        persistNow()
+    }
+
+    fun retryLoadLyrics() {
+        val song = _uiState.value.currentSong ?: return
+        loadLyricsAsync(song, loadGeneration)
     }
 
     fun playQueue(songs: List<Song>, startIndex: Int, autoRoamProvider: (suspend () -> List<Song>)? = null) {
         if (songs.isEmpty()) return
         onNeedMoreAutoTracks = autoRoamProvider
+        consecutiveFailures = 0
         flushListenTime()
         val idx = startIndex.coerceIn(0, songs.lastIndex)
         _uiState.update {
@@ -316,14 +506,17 @@ class PlayerController(
                 currentSong = songs[idx]
             )
         }
+        persistNow()
         loadCurrent(resetFailed = true, startPositionMs = 0L)
     }
 
     fun playAt(index: Int) {
         val q = _uiState.value.queue
         if (index !in q.indices) return
+        consecutiveFailures = 0
         flushListenTime()
         _uiState.update { it.copy(currentIndex = index, currentSong = q[index]) }
+        persistNow()
         loadCurrent(resetFailed = true, startPositionMs = 0L)
     }
 
@@ -339,15 +532,18 @@ class PlayerController(
             else -> cur
         }
         _uiState.update { it.copy(queue = q, currentIndex = nextIdx, currentSong = q.getOrNull(nextIdx)) }
+        persistNow()
     }
 
     fun togglePlayPause() {
         val p = exoPlayer ?: getOrCreateExoPlayer()
         if (p.isPlaying) {
             p.pause()
-        } else if (_uiState.value.status == PlaybackStatus.ERROR || p.playbackState == Player.STATE_IDLE) {
+        } else if (_uiState.value.currentSong != null && (_uiState.value.status == PlaybackStatus.ERROR || p.playbackState == Player.STATE_IDLE)) {
+            consecutiveFailures = 0
             loadCurrent(resetFailed = true, startPositionMs = _progressState.value.positionMs)
         } else {
+            ensureMediaSessionBound()
             p.play()
         }
     }
@@ -360,15 +556,20 @@ class PlayerController(
         val target = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
         exoPlayer?.seekTo(target)
         _progressState.value = PlayerProgressState(target, dur, now)
+        persistNow()
     }
 
     fun next(fromAuto: Boolean = false) {
         val state = _uiState.value
         if (state.queue.isEmpty()) return
-        if (!fromAuto) flushListenTime()
+        if (!fromAuto) {
+            consecutiveFailures = 0
+            flushListenTime()
+        }
         val nextIdx = computeNextIndex(state, fromAuto)
         if (nextIdx < 0) return
         _uiState.update { it.copy(currentIndex = nextIdx, currentSong = state.queue[nextIdx]) }
+        persistNow()
         loadCurrent(resetFailed = true, startPositionMs = 0L)
         maybeFetchMoreAutoTracks(nextIdx)
     }
@@ -376,6 +577,7 @@ class PlayerController(
     fun previous() {
         val state = _uiState.value
         if (state.queue.isEmpty()) return
+        consecutiveFailures = 0
         flushListenTime()
         if (_progressState.value.positionMs > 4_000L) {
             seekTo(0L)
@@ -383,6 +585,7 @@ class PlayerController(
         }
         val prevIdx = if (state.currentIndex <= 0) state.queue.lastIndex else state.currentIndex - 1
         _uiState.update { it.copy(currentIndex = prevIdx, currentSong = state.queue[prevIdx]) }
+        persistNow()
         loadCurrent(resetFailed = true, startPositionMs = 0L)
     }
 
@@ -413,6 +616,7 @@ class PlayerController(
                         val filtered = more.filter { it.stableKey !in existing }
                         if (filtered.isEmpty()) st else st.copy(queue = st.queue + filtered)
                     }
+                    persistNow()
                 }
             } catch (_: Exception) {
             } finally {
@@ -429,12 +633,13 @@ class PlayerController(
         val nextSong = state.queue.getOrNull(nextIdx) ?: return
         if (resolveLocalDownload(nextSong.stableKey)?.exists() == true) return
         val quality = state.desiredQuality
+        val sourceMode = state.sourceMode
         val cacheKey = "${nextSong.stableKey}:${quality.apiValue}"
 
         prefetchJob = scope.launch {
             delay(3_000L)
             runCatching {
-                val resolved = getCachedOrResolve(nextSong, quality, emptySet())
+                val resolved = getCachedOrResolve(nextSong, quality, emptySet(), sourceMode)
                 cacheManager.prefetchHead(resolved.url, resolved.headers, cacheKey)
             }
         }
@@ -443,38 +648,47 @@ class PlayerController(
     private suspend fun getCachedOrResolve(
         song: Song,
         quality: AudioQuality,
-        skipLabels: Set<String>
+        skipLabels: Set<String>,
+        sourceMode: SourceSelectionMode
     ): ResolvedAudioStream {
-        val key = "${song.stableKey}:${quality.apiValue}"
+        val key = "${song.stableKey}:${quality.apiValue}:${sourceMode.apiValue}"
         if (skipLabels.isEmpty()) {
             val hit = resolvedCache[key]
             if (hit != null && System.currentTimeMillis() - hit.savedAtMs < RESOLVED_CACHE_TTL_MS) {
                 return hit.stream
             }
         }
-        val fresh = pluginManager.resolveAudio(song, quality, skipLabels)
+        val fresh = pluginManager.resolveAudio(song, quality, skipLabels, sourceMode)
         resolvedCache[key] = CachedResolvedStream(fresh, System.currentTimeMillis())
         return fresh
     }
 
-    fun switchToSource(sourceId: String, candidate: Song? = null) {
+    /**
+     * 原子切源：先解析目标候选音源，只有拿到可用地址后才替换当前播放；
+     * 若失败则完全不影响原歌曲继续播放，并将失败原因返回给弹窗就地标红展示。
+     */
+    suspend fun trySwitchCandidate(sourceId: String, candidate: Song? = null): Result<Unit> {
         val state = _uiState.value
-        val song = candidate ?: state.currentSong ?: return
-        val resumePos = if (candidate != null && candidate.title != state.currentSong?.title) 0L else _progressState.value.positionMs
-        val gen = ++loadGeneration
-        resolvedCache.remove("${song.stableKey}:${state.desiredQuality.apiValue}")
-        _uiState.update { it.copy(status = PlaybackStatus.LOADING, errorMessage = "", isBuffering = true) }
-        scope.launch {
-            try {
-                val resolved = pluginManager.resolveSpecificAudio(sourceId, song, state.desiredQuality)
-                    ?: throw IllegalStateException("该音源暂无可用播放地址")
-                if (gen != loadGeneration) return@launch
-                startPreparedStream(song, resolved.url, resolved.headers, resolved.sourceLabel, resumePos, gen, isLocalFile = false)
-            } catch (e: Exception) {
-                if (gen == loadGeneration) {
-                    _uiState.update { it.copy(status = PlaybackStatus.ERROR, isBuffering = false, errorMessage = e.message ?: "换源失败") }
-                }
+        val current = state.currentSong ?: return Result.failure(IllegalStateException("当前未在播放"))
+        val targetSong = candidate ?: current
+        return try {
+            val resolved = pluginManager.resolveSpecificAudio(sourceId, targetSong, state.desiredQuality)
+                ?: throw IllegalStateException("该音源暂无可用播放地址")
+            val preserve = shouldPreservePositionOnSwitch(current, targetSong)
+            val resumePos = if (preserve) _progressState.value.positionMs else 0L
+            val gen = ++loadGeneration
+            resolvedCache.remove("${targetSong.stableKey}:${state.desiredQuality.apiValue}:${state.sourceMode.apiValue}")
+            if (targetSong.stableKey != current.stableKey) {
+                val q = state.queue.toMutableList()
+                if (state.currentIndex in q.indices) q[state.currentIndex] = targetSong
+                _uiState.update { it.copy(currentSong = targetSong, queue = q, durationMs = targetSong.durationMs.takeIf { d -> d > 0L } ?: it.durationMs) }
+                loadLyricsAsync(targetSong, gen)
             }
+            startPreparedStream(targetSong, resolved.url, resolved.headers, resolved.sourceLabel, resumePos, gen, isLocalFile = false)
+            persistNow()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -486,6 +700,7 @@ class PlayerController(
         val song = _uiState.value.currentSong ?: return
         val gen = ++loadGeneration
         prefetchJob?.cancel()
+        cacheManager.cancelActivePrefetch()
         if (resetFailed) {
             failedLabels.clear()
             _uiState.update {
@@ -530,18 +745,13 @@ class PlayerController(
                     return@launch
                 }
 
-                val resolved = getCachedOrResolve(song, _uiState.value.desiredQuality, failedLabels)
+                val st = _uiState.value
+                val resolved = getCachedOrResolve(song, st.desiredQuality, failedLabels, st.sourceMode)
                 if (gen != loadGeneration) return@launch
                 startPreparedStream(song, resolved.url, resolved.headers, resolved.sourceLabel, startPositionMs, gen, isLocalFile = false)
             } catch (e: Exception) {
                 if (gen == loadGeneration) {
-                    _uiState.update {
-                        it.copy(
-                            status = PlaybackStatus.ERROR,
-                            isBuffering = false,
-                            errorMessage = e.message ?: "未找到可用音源"
-                        )
-                    }
+                    handleTrackTotalFailure(e.message ?: "未找到可用音源")
                 }
             }
         }
@@ -564,7 +774,7 @@ class PlayerController(
         }
         if (gen != loadGeneration) return
         val p = getOrCreateExoPlayer()
-        ensureServiceStarted()
+        ensureMediaSessionBound()
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
             .setArtist(song.artistText)
@@ -623,11 +833,15 @@ class PlayerController(
     }
 
     fun release() {
+        persistNow()
         flushListenTime()
         progressJob?.cancel()
         prefetchJob?.cancel()
+        cacheManager.cancelActivePrefetch()
         fadeJob?.cancel()
         sleepJob?.cancel()
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
         exoPlayer?.release()
         exoPlayer = null
     }

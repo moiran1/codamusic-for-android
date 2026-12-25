@@ -28,7 +28,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 data class RegisteredSourceInfo(
     val id: String,
-    val capabilities: Map<String, Set<String>>
+    val capabilities: Map<String, Set<String>>,
+    val valuesJsonMap: Map<String, String> = emptyMap()
 )
 
 internal fun resolveNetTimeoutMs(
@@ -63,7 +64,7 @@ class PluginRuntime(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val cookieJar = CookieJar()
+    private val cookieJar = CookieJar(context.getSharedPreferences("coda_plugin_cookies_${manifest.id}", Context.MODE_PRIVATE))
     private val storagePrefs: SharedPreferences =
         context.getSharedPreferences("coda_plugin_storage_${manifest.id}", Context.MODE_PRIVATE)
     private val secretPrefs: SharedPreferences =
@@ -207,14 +208,16 @@ class PluginRuntime(
             val desc = args.optJSONObject(1) ?: throw IllegalArgumentException("无效音源描述")
             val capsObj = desc.optJSONObject("capabilities") ?: JSONObject()
             val capsMap = mutableMapOf<String, Set<String>>()
+            val valuesMap = mutableMapOf<String, String>()
             for (capKey in capsObj.keys()) {
                 val info = capsObj.optJSONObject(capKey) ?: continue
                 val membersArr = info.optJSONArray("members") ?: JSONArray()
                 val set = mutableSetOf<String>()
                 for (i in 0 until membersArr.length()) set.add(membersArr.optString(i))
                 capsMap[capKey] = set
+                info.optJSONObject("values")?.let { valuesMap[capKey] = it.toString() }
             }
-            registeredSources[sourceId] = RegisteredSourceInfo(sourceId, capsMap)
+            registeredSources[sourceId] = RegisteredSourceInfo(sourceId, capsMap, valuesMap)
             null
         }
         "utf8.encode" -> packBytes(args.optString(0).toByteArray(Charsets.UTF_8))
@@ -343,15 +346,28 @@ class PluginRuntime(
         }
     }
 
+    private fun readStringOrList(opts: JSONObject, vararg keys: String): List<String> {
+        val out = mutableListOf<String>()
+        for (key in keys) {
+            if (!opts.has(key) || opts.isNull(key)) continue
+            val raw = opts.opt(key)
+            when (raw) {
+                is String -> if (raw.isNotBlank()) out.add(raw)
+                is JSONArray -> for (i in 0 until raw.length()) {
+                    raw.optString(i).takeIf(String::isNotBlank)?.let(out::add)
+                }
+            }
+        }
+        return out.distinct()
+    }
+
     private fun handleWebSession(callId: Int, args: JSONArray) {
         val opts = args.optJSONObject(0) ?: JSONObject()
         val url = opts.optString("url")
         val title = opts.optString("title", manifest.name)
-        val domainsArr = opts.optJSONArray("cookieDomains") ?: JSONArray()
-        val domains = (0 until domainsArr.length()).mapNotNull { domainsArr.optString(it).takeIf(String::isNotBlank) }
-        val targetArr = opts.optJSONArray("targetCookies") ?: JSONArray()
-        val targets = (0 until targetArr.length()).mapNotNull { targetArr.optString(it).takeIf(String::isNotBlank) }
-        val closeToken = opts.optString("closeOnUrlContains").takeIf(String::isNotBlank)
+        val domains = readStringOrList(opts, "cookieDomains")
+        val finishCookies = readStringOrList(opts, "finishCookies", "targetCookies")
+        val finishPrefixes = readStringOrList(opts, "finishUrlPrefixes", "finishUrlPrefix", "closeOnUrlContains")
         val ua = opts.optString("userAgent").takeIf(String::isNotBlank)
 
         onOpenWebSession(
@@ -359,8 +375,8 @@ class PluginRuntime(
                 title = title,
                 url = url,
                 cookieDomains = domains,
-                targetCookies = targets,
-                closeOnUrlContains = closeToken,
+                finishCookies = finishCookies,
+                finishUrlPrefixes = finishPrefixes,
                 userAgent = ua
             ) { cookies, finalUrl, cancelled ->
                 if (cancelled) {
@@ -370,11 +386,13 @@ class PluginRuntime(
                         JSONObject().put("code", "cancelled").put("message", "用户已取消").toString()
                     )
                 } else {
-                    val cookiesJson = JSONObject()
-                    cookies.forEach { (k, v) -> cookiesJson.put(k, v) }
+                    val cookiesArr = JSONArray()
+                    for ((n, v, d) in cookies) {
+                        cookiesArr.put(JSONObject().put("name", n).put("value", v).put("domain", d))
+                    }
                     val res = JSONObject()
                         .put("url", finalUrl)
-                        .put("cookies", cookiesJson)
+                        .put("cookies", cookiesArr)
                     sandbox?.settleAsync(callId, true, res.toString())
                 }
             }

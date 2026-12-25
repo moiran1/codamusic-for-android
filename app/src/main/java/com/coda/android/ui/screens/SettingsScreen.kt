@@ -67,11 +67,15 @@ import com.coda.android.BuildConfig
 import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.model.NavLayoutMode
+import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.plugins.PluginSourceIndexItem
 import com.coda.android.core.plugins.PluginUpdateCandidate
 import com.coda.android.core.plugins.extractUrlsFromMultilineText
+import com.coda.android.core.storage.CrashReporter
 import com.coda.android.ui.components.CenteredModalContainer
+import com.coda.android.ui.components.CodaAsyncCover
 import com.coda.android.ui.components.CodaInputBox
+import com.coda.android.ui.components.DraggableOrderColumn
 import com.coda.android.ui.components.LogsModal
 import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
@@ -89,6 +93,10 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val themeId by runtime.themeId.collectAsState()
+    val followSystemTheme by runtime.followSystemTheme.collectAsState()
+    val fluidBgEnabled by runtime.fluidBgEnabled.collectAsState()
+    val showVolumeSlider by runtime.showVolumeSlider.collectAsState()
+    val sourceMode by runtime.sourceMode.collectAsState()
     val layoutMode by runtime.navLayoutMode.collectAsState()
     val animEnabled by runtime.transitionAnimEnabled.collectAsState()
     val vinylEnabled by runtime.vinylModeEnabled.collectAsState()
@@ -116,6 +124,7 @@ fun SettingsScreen(
     var checkingUpdates by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var installingUrl by remember { mutableStateOf("") }
+    var lastCrashReport by remember { mutableStateOf(CrashReporter.readLastCrash(context)) }
 
     fun readClipboardText(): String {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
@@ -154,6 +163,26 @@ fun SettingsScreen(
             )
             busy = false
         }
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val json = runtime.exportBackupJson()
+            context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                ?: throw IllegalStateException("无法写入文件")
+            runtime.showToast("已导出备份 JSON 文件")
+        }.onFailure { runtime.showToast("导出失败：${it.message}") }
+    }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: throw IllegalStateException("无法读取文件")
+            val msg = runtime.importBackupJson(raw)
+            runtime.showToast(msg)
+        }.onFailure { runtime.showToast("导入失败：${it.message}") }
     }
 
     val pluginFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -224,6 +253,35 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = (bottomInsetDp + 120).dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (!lastCrashReport.isNullOrBlank()) {
+                    item {
+                        SettingsSectionCard("检测到上次闪退报告") {
+                            Text("卓易通等环境无法直接读取 logcat，已自动保存完整崩溃堆栈。", color = palette.danger, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        copyToClipboard("Coda Crash", lastCrashReport.orEmpty())
+                                        runtime.showToast("已复制完整闪退堆栈")
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("一键复制堆栈", fontSize = 12.sp) }
+                                Button(
+                                    onClick = {
+                                        CrashReporter.clearLastCrash(context)
+                                        lastCrashReport = null
+                                        runtime.showToast("已清除闪退报告")
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.textPrimary),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("清除", fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                }
                 item {
                     SettingsMenuCard(Icons.Rounded.MusicNote, "播放与外观", "${themeId.displayName} · ${playerUi.desiredQuality.label} · 淡入${fadeDurationMs / 1000}s") {
                         setMenu("playback")
@@ -314,11 +372,19 @@ fun SettingsScreen(
                                 }
                             }
                             item {
-                                SettingsSectionCard("偏好音质与淡入淡出") {
+                                SettingsSectionCard("偏好音质、音源模式与淡入淡出") {
+                                    Text("音源解析模式", color = palette.textSecondary, fontSize = 12.sp)
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        SourceSelectionMode.entries.forEach { mode ->
+                                            ChoiceChip(mode.label, sourceMode == mode, Modifier.weight(1f)) { runtime.setSourceMode(mode) }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(10.dp))
                                     AudioQuality.entries.chunked(3).forEach { rowItems ->
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                                             rowItems.forEach { q ->
-                                                ChoiceChip(q.label, playerUi.desiredQuality == q, Modifier.weight(1f)) { runtime.setDesiredQuality(q) }
+                                                ChoiceChip(q.label, playerUi.desiredQuality == q, Modifier.weight(1f)) { runtime.setDesiredQualityAndReload(q) }
                                             }
                                         }
                                     }
@@ -342,6 +408,9 @@ fun SettingsScreen(
                             }
                             item {
                                 SettingsSectionCard("交互、动效与歌词") {
+                                    SwitchRow("跟随系统深浅色", "浅色系统自动切至晴空浅白主题", followSystemTheme) { runtime.setFollowSystemTheme(it) }
+                                    SwitchRow("动态流光背景", "播放页随封面颜色缓慢呼吸渐变", fluidBgEnabled) { runtime.setFluidBgEnabled(it) }
+                                    SwitchRow("播放页底部音量条", "宽屏底控舱右侧显示音量滑块", showVolumeSlider) { runtime.setShowVolumeSlider(it) }
                                     SwitchRow("界面过渡动画", "控制二级页与播放页滑入滑出动效", animEnabled) { runtime.setTransitionAnimEnabled(it) }
                                     SwitchRow("黑胶唱片模式", "播放页使用旋转黑胶盘与唱臂", vinylEnabled) { runtime.setVinylModeEnabled(it) }
                                     SwitchRow("封面下方频谱波形", "播放页显示居中对称跳动频谱条", visualizerEnabled) { runtime.setVisualizerEnabled(it) }
@@ -359,30 +428,30 @@ fun SettingsScreen(
 
                         "order" -> {
                             item {
-                                SettingsSectionCard("音源匹配优先级") {
+                                SettingsSectionCard("音源匹配优先级（按住右侧 ≡ 拖动排序）") {
                                     if (activePlatforms.isEmpty()) Text("暂无已激活平台", color = palette.textMuted, fontSize = 12.sp)
-                                    else activePlatforms.forEachIndexed { idx, p ->
-                                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("${idx + 1}. ${p.displayName} (${p.sourceId})", color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                            Text("上移", color = if (idx > 0) palette.accent else palette.textMuted, fontSize = 12.sp,
-                                                modifier = Modifier.clickable(enabled = idx > 0) { runtime.movePriority(p.sourceId, -1) }.padding(8.dp))
-                                            Text("下移", color = if (idx < activePlatforms.lastIndex) palette.accent else palette.textMuted, fontSize = 12.sp,
-                                                modifier = Modifier.clickable(enabled = idx < activePlatforms.lastIndex) { runtime.movePriority(p.sourceId, 1) }.padding(8.dp))
-                                        }
-                                    }
+                                    else DraggableOrderColumn(
+                                        items = activePlatforms,
+                                        keyOf = { it.sourceId },
+                                        labelOf = { "${it.displayName} (${it.sourceId})" },
+                                        onMove = { from, to -> runtime.reorderPriority(from, to) },
+                                        badgeOf = { idx, _ -> if (idx == 0) "首选" else null }
+                                    )
                                 }
                             }
                             item {
-                                SettingsSectionCard("一级导航栏顺序") {
-                                    navOrder.forEachIndexed { idx, id ->
-                                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("${idx + 1}. ${id.label}", color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                            Text("上移", color = if (idx > 0) palette.accent else palette.textMuted, fontSize = 12.sp,
-                                                modifier = Modifier.clickable(enabled = idx > 0) { runtime.moveTab(idx, -1) }.padding(8.dp))
-                                            Text("下移", color = if (idx < navOrder.lastIndex) palette.accent else palette.textMuted, fontSize = 12.sp,
-                                                modifier = Modifier.clickable(enabled = idx < navOrder.lastIndex) { runtime.moveTab(idx, 1) }.padding(8.dp))
-                                        }
+                                SettingsSectionCard("一级导航栏顺序（第 1 项为启动默认页）") {
+                                    Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("按住右侧 ≡ 拖动重排，也可点 ↑/↓ 微调", color = palette.textSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                        Text("恢复默认", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { runtime.resetNavTabOrder() })
                                     }
+                                    DraggableOrderColumn(
+                                        items = navOrder,
+                                        keyOf = { it.name },
+                                        labelOf = { it.label },
+                                        onMove = { from, to -> runtime.reorderNavTab(from, to) },
+                                        badgeOf = { idx, _ -> if (idx == 0) "启动页" else null }
+                                    )
                                 }
                             }
                         }
@@ -390,19 +459,32 @@ fun SettingsScreen(
                         "accounts" -> {
                             item {
                                 SettingsSectionCard("已激活平台登录管理") {
+                                    Button(
+                                        onClick = { runtime.openLoginModal() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                                    ) { Text("+ 添加 / 登录账号（扫码 · 短信 · 网页）", fontSize = 13.sp) }
                                     val loginCapable = activePlatforms.filter { it.canLogin() }
-                                    if (loginCapable.isEmpty()) Text("当前没有支持内置网页登录的平台插件", color = palette.textMuted, fontSize = 12.sp)
+                                    if (loginCapable.isEmpty()) Text("当前没有支持登录的平台插件", color = palette.textMuted, fontSize = 12.sp)
                                     else loginCapable.forEach { p ->
                                         val acc = accounts.firstOrNull { it.provider == p.sourceId }
                                         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            CodaAsyncCover(acc?.avatarUrl, isCircle = true, modifier = Modifier.size(36.dp))
+                                            Spacer(Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text("${p.displayName} (${platformDisplayLabel(p.sourceId)})", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                                Text(if (acc != null) "已登录：${acc.nickname}" else "未登录", color = if (acc != null) palette.success else palette.textMuted, fontSize = 11.sp)
+                                                Text(
+                                                    if (acc != null) "已登录：${acc.nickname}${if (acc.membershipName.isNotBlank()) " · ${acc.membershipName}" else ""}"
+                                                    else "未登录",
+                                                    color = if (acc != null) palette.success else palette.textMuted,
+                                                    fontSize = 11.sp
+                                                )
                                             }
                                             if (acc != null) {
                                                 Text("退出", color = palette.danger, fontSize = 12.sp, modifier = Modifier.clickable { runtime.logoutPlatform(p.sourceId) }.padding(8.dp))
                                             } else {
-                                                Text("登录", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { runtime.loginPlatform(p.sourceId) }.padding(8.dp))
+                                                Text("登录", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { runtime.openLoginModal(p.sourceId) }.padding(8.dp))
                                             }
                                         }
                                     }
@@ -733,6 +815,50 @@ fun SettingsScreen(
                                             shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.weight(1f)
                                         ) { Text("从剪贴板恢复", fontSize = 12.sp) }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = { backupExportLauncher.launch("coda-backup-${System.currentTimeMillis() / 1000}.json") },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.accent),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("导出 JSON 文件", fontSize = 12.sp) }
+                                        Button(
+                                            onClick = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.textPrimary),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("导入 JSON 文件", fontSize = 12.sp) }
+                                    }
+                                }
+                            }
+                            if (!lastCrashReport.isNullOrBlank()) {
+                                item {
+                                    SettingsSectionCard("上次闪退堆栈报告") {
+                                        Text(lastCrashReport.orEmpty().take(1200), color = palette.danger, fontSize = 10.sp)
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    copyToClipboard("Coda Crash", lastCrashReport.orEmpty())
+                                                    runtime.showToast("已复制完整闪退堆栈")
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = Color.White),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("复制完整堆栈", fontSize = 12.sp) }
+                                            Button(
+                                                onClick = {
+                                                    CrashReporter.clearLastCrash(context)
+                                                    lastCrashReport = null
+                                                    runtime.showToast("已清除闪退报告")
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.textPrimary),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("清除", fontSize = 12.sp) }
+                                        }
                                     }
                                 }
                             }

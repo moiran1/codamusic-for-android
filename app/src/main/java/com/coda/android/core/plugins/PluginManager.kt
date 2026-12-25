@@ -8,12 +8,15 @@ import com.coda.android.core.model.InstalledPluginRecord
 import com.coda.android.core.model.LxScriptRecord
 import com.coda.android.core.model.LyricsData
 import com.coda.android.core.model.Song
+import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.model.WebSessionRequest
 import com.coda.android.core.net.NetRequest
 import com.coda.android.core.net.NetResponse
 import com.coda.android.core.net.OkHttpNetProvider
+import com.coda.android.core.player.PublicLyricFallback
 import com.coda.android.core.sandbox.WebViewSandboxHost
 import com.coda.android.core.storage.AppPreferences
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -188,7 +191,20 @@ class PluginManager(
         pluginRuntimes.remove(rec.manifest.id)?.dispose()
         pluginRuntimes[rec.manifest.id] = rt
         for (s in rec.manifest.sources) {
-            platforms[s.id] = ScriptPlatform(s.id, s.name.ifBlank { s.id }, rt)
+            val sp = ScriptPlatform(s.id, s.name.ifBlank { s.id }, rt)
+            platforms[s.id] = sp
+            // 冷启动恢复该平台登录会话凭证
+            val acc = prefs.accounts.firstOrNull { it.provider == s.id }
+            if (acc != null && acc.credentialsJson.isNotBlank() && sp.hasMember("auth@1", "restoreSession")) {
+                runCatching {
+                    val obj = JSONObject(acc.credentialsJson)
+                    val map = linkedMapOf<String, String>()
+                    for (k in obj.keys()) map[k] = obj.optString(k)
+                    sp.restoreSession(map)
+                }.onFailure { e ->
+                    log(s.id, "warn", "恢复登录态失败：${e.message}")
+                }
+            }
         }
         log(rec.manifest.id, "info", "已激活插件 ${rec.manifest.name} v${rec.manifest.version}")
     }
@@ -403,41 +419,50 @@ class PluginManager(
         bumpVersion()
     }
 
-    suspend fun resolveAudio(song: Song, quality: AudioQuality, skipLabels: Set<String>): ResolvedAudioStream {
+    suspend fun resolveAudio(
+        song: Song,
+        quality: AudioQuality,
+        skipLabels: Set<String>,
+        sourceMode: SourceSelectionMode = SourceSelectionMode.AUTO
+    ): ResolvedAudioStream {
         val ordered = getEnabledPlatforms()
         val own = ordered.firstOrNull { it.sourceId == song.provider }
         val candidates = if (own != null) listOf(own) + ordered.filter { it.sourceId != own.sourceId } else ordered
 
-        // 1. 优先尝试原平台直取，跨平台时先按歌名+歌手精准搜索匹配避免 ID 错配
-        val searchQuery = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
-        for (p in candidates) {
-            if (p.displayName in skipLabels) continue
-            if (p.sourceId == song.provider || song.provider.isBlank()) {
-                runCatching { p.getAudioUrl(song, quality) }.getOrNull()?.let { return it }
-            } else if (p.canSearch() && searchQuery.isNotEmpty()) {
-                val matched = runCatching {
-                    val hits = p.searchSongs(searchQuery, 5)
-                    resolveCrossPlatformMatch(song, hits)
-                }.getOrNull()
-                if (matched != null) {
-                    runCatching { p.getAudioUrl(matched, quality) }.getOrNull()?.let { return it }
+        // 1. 尝试官方/插件平台（LX_ONLY 模式下跳过）
+        if (sourceMode != SourceSelectionMode.LX_ONLY) {
+            val searchQuery = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
+            for (p in candidates) {
+                if (p.displayName in skipLabels) continue
+                if (p.sourceId == song.provider || song.provider.isBlank()) {
+                    runCatching { p.getAudioUrl(song, quality) }.getOrNull()?.let { return it }
+                } else if (p.canSearch() && searchQuery.isNotEmpty()) {
+                    val matched = runCatching {
+                        val hits = p.searchSongs(searchQuery, 5)
+                        resolveCrossPlatformMatch(song, hits)
+                    }.getOrNull()
+                    if (matched != null) {
+                        runCatching { p.getAudioUrl(matched, quality) }.getOrNull()?.let { return it }
+                    }
                 }
             }
         }
 
-        // 2. 回退尝试洛雪自定义音源（按平台代码映射）
-        val lxPlatform = mapToLxPlatform(song.provider)
-        val lxQuality = mapToLxQuality(quality)
-        for (lx in lxRuntimes.values) {
-            if (!lx.isReady) continue
-            val label = "LX:${lx.metadata.name.ifBlank { lx.id }}"
-            if (label in skipLabels) continue
-            if (lx.supportsPlatform(lxPlatform)) {
-                val url = runCatching {
-                    lx.getMusicUrl(lxPlatform, lxQuality, song.id, song.title, song.artistText, song.album?.name ?: "")
-                }.getOrNull()
-                if (!url.isNullOrBlank()) {
-                    return ResolvedAudioStream(url, emptyMap(), label, lxQuality)
+        // 2. 回退尝试洛雪自定义音源（OFFICIAL_ONLY 模式下跳过）
+        if (sourceMode != SourceSelectionMode.OFFICIAL_ONLY) {
+            val lxPlatform = mapToLxPlatform(song.provider)
+            val lxQuality = mapToLxQuality(quality)
+            for (lx in lxRuntimes.values) {
+                if (!lx.isReady) continue
+                val label = "LX:${lx.metadata.name.ifBlank { lx.id }}"
+                if (label in skipLabels) continue
+                if (lx.supportsPlatform(lxPlatform)) {
+                    val url = runCatching {
+                        lx.getMusicUrl(lxPlatform, lxQuality, song.id, song.title, song.artistText, song.album?.name ?: "")
+                    }.getOrNull()
+                    if (!url.isNullOrBlank()) {
+                        return ResolvedAudioStream(url, emptyMap(), label, lxQuality)
+                    }
                 }
             }
         }
@@ -458,11 +483,43 @@ class PluginManager(
         val ordered = getEnabledPlatforms()
         val own = ordered.firstOrNull { it.sourceId == song.provider }
         val candidates = if (own != null) listOf(own) + ordered.filter { it.sourceId != own.sourceId } else ordered
-        for (p in candidates) {
-            val res = runCatching { p.getLyrics(song) }.getOrNull()
-            if (res != null && res.lines.isNotEmpty()) return res
+        val query = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
+
+        var bestNoTrans: LyricsData? = null
+        // 1. 优先原平台直取
+        if (own != null) {
+            val res = runCatching { own.getLyrics(song) }.getOrNull()
+            if (res != null && res.lines.isNotEmpty()) {
+                if (res.lines.any { !it.translation.isNullOrBlank() }) return res
+                bestNoTrans = res
+            }
         }
-        return null
+
+        // 2. 跨平台按歌名+歌手匹配查歌词（避免拿 A 平台 ID 查 B 平台）
+        var triedCross = 0
+        for (p in candidates) {
+            if (p.sourceId == own?.sourceId) continue
+            if (triedCross >= 3) break
+            if (!p.canSearch() || query.isEmpty()) continue
+            triedCross++
+            val matched = runCatching {
+                resolveCrossPlatformMatch(song, p.searchSongs(query, 5))
+            }.getOrNull() ?: continue
+            val res = runCatching { p.getLyrics(matched) }.getOrNull()
+            if (res != null && res.lines.isNotEmpty()) {
+                if (res.lines.any { !it.translation.isNullOrBlank() }) return res
+                if (bestNoTrans == null) bestNoTrans = res
+            }
+        }
+
+        // 3. 公开歌词接口兜底（网易云 / 酷狗）
+        val fallback = runCatching { PublicLyricFallback.fetchFallbackLyrics(song, netProvider) }.getOrNull()
+        if (fallback != null && fallback.lines.isNotEmpty()) {
+            if (bestNoTrans == null || fallback.lines.any { !it.translation.isNullOrBlank() }) {
+                return fallback
+            }
+        }
+        return bestNoTrans
     }
 
     private fun mapToLxPlatform(provider: String): String = when (provider.lowercase()) {

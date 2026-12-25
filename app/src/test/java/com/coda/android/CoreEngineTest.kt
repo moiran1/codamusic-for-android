@@ -1,5 +1,13 @@
 package com.coda.android
 
+import com.coda.android.core.app.ShareLinkParser
+import com.coda.android.core.app.ShareResourceKind
+import com.coda.android.core.app.TASTE_MODE_HYBRID
+import com.coda.android.core.app.TASTE_MODE_LOCAL
+import com.coda.android.core.app.createTastePreferenceFromMode
+import com.coda.android.core.app.isSongOwnedOrDisliked
+import com.coda.android.core.app.songSignature
+import com.coda.android.core.app.toggleItemSelection
 import com.coda.android.core.crypto.HostCrypto
 import com.coda.android.core.decryption.AudioContainer
 import com.coda.android.core.decryption.ContentDecryption
@@ -7,8 +15,17 @@ import com.coda.android.core.decryption.QMCDecryptor
 import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.ArtistCredit
 import com.coda.android.core.model.BackupPayload
+import com.coda.android.core.model.DislikedSongEntry
 import com.coda.android.core.model.LyricsData
+import com.coda.android.core.model.PersistedPlayerState
+import com.coda.android.core.model.PlayMode
 import com.coda.android.core.model.Song
+import com.coda.android.core.model.SourceSelectionMode
+import com.coda.android.core.player.SwitchCandidate
+import com.coda.android.core.player.SwitchCandidateKind
+import com.coda.android.core.player.buildSmartRecommendations
+import com.coda.android.core.player.scoreCandidateMatch
+import com.coda.android.core.player.shouldPreservePositionOnSwitch
 import com.coda.android.core.plugins.isNewerVersion
 import com.coda.android.core.plugins.resolveCrossPlatformMatch
 import com.coda.android.ui.theme.paletteFor
@@ -240,5 +257,85 @@ class CoreEngineTest {
         assertEquals(1, decoded.likedSongs.size)
         assertEquals("夜曲", decoded.likedSongs[0].title)
         assertEquals(listOf("qq:bad"), decoded.dislikedKeys)
+    }
+
+    @Test
+    fun shareLinkParser_parsesMajorPlatformsAndShortUrls() {
+        val ne = ShareLinkParser.parseMusicShareUrl("分享歌单 https://music.163.com/#/playlist?id=12345678 快听")
+        assertEquals("netease", ne?.provider)
+        assertEquals(ShareResourceKind.PLAYLIST, ne?.kind)
+        assertEquals("12345678", ne?.id)
+
+        val qq = ShareLinkParser.parseMusicShareUrl("https://y.qq.com/n/ryqq/songDetail/0039MnYb0qxYhV")
+        assertEquals("qq", qq?.provider)
+        assertEquals(ShareResourceKind.SONG, qq?.kind)
+        assertEquals("0039MnYb0qxYhV", qq?.id)
+
+        val kg = ShareLinkParser.parseMusicShareUrl("https://www.kugou.com/yy/special/single/987654.html")
+        assertEquals("kugou", kg?.provider)
+        assertEquals(ShareResourceKind.PLAYLIST, kg?.kind)
+
+        val kw = ShareLinkParser.parseMusicShareUrl("https://www.kuwo.cn/album_detail/556677")
+        assertEquals("kuwo", kw?.provider)
+        assertEquals(ShareResourceKind.ALBUM, kw?.kind)
+
+        val am = ShareLinkParser.parseMusicShareUrl("https://music.apple.com/cn/playlist/test/pl.u-abc123")
+        assertEquals("applemusic", am?.provider)
+        assertEquals("pl.u-abc123", am?.id)
+
+        assertTrue(ShareLinkParser.isKnownShortMusicUrl("https://163cn.tv/abcXYZ"))
+    }
+
+    @Test
+    fun sourceSwitcher_scoresPreservesPositionAndSorts() {
+        val ref = Song(id = "1", provider = "netease", title = "晴天", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 269_000L)
+        val same = Song(id = "2", provider = "qq", title = "晴天 (Live)", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 272_000L)
+        val diff = Song(id = "3", provider = "qq", title = "七里香", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 299_000L)
+        assertTrue(scoreCandidateMatch(ref, same) > scoreCandidateMatch(ref, diff))
+        assertTrue(shouldPreservePositionOnSwitch(ref, same))
+        assertFalse(shouldPreservePositionOnSwitch(ref, diff))
+
+        val cLow = SwitchCandidate("k1", SwitchCandidateKind.PLATFORM_SONG, "qq", "QQ", same, "QQ", "FLAC", 272_000L, 120, false, readinessTier = 1)
+        val cHigh = SwitchCandidate("k2", SwitchCandidateKind.PLATFORM_SONG, "kugou", "酷狗", same, "酷狗", "FLAC", 272_000L, 100, false, readinessTier = 2)
+        val sorted = buildSmartRecommendations(mapOf("qq" to listOf(cLow), "kugou" to listOf(cHigh)), emptyList(), listOf("qq", "kugou"))
+        assertEquals("k2", sorted.first().key)
+    }
+
+    @Test
+    fun localTasteRecommender_signatureDedupAndToggle() {
+        val s1 = Song(id = "1", provider = "netease", title = "晴天 (Remastered)", artists = listOf(ArtistCredit(name = "周杰伦")))
+        val s2 = Song(id = "99", provider = "qq", title = "晴天", artists = listOf(ArtistCredit(name = "周杰伦 / 其他")))
+        assertEquals(songSignature(s1), songSignature(s2))
+
+        val localCfg = createTastePreferenceFromMode(TASTE_MODE_LOCAL)
+        assertFalse(localCfg.includePlatformLiked)
+        val hybridCfg = createTastePreferenceFromMode(TASTE_MODE_HYBRID)
+        assertTrue(hybridCfg.includePlatformLiked)
+
+        val disliked = listOf(DislikedSongEntry(key = "netease:1", signature = songSignature(s1), title = "晴天"))
+        assertTrue(isSongOwnedOrDisliked(s2, emptySet(), emptySet(), disliked))
+
+        val (mode, ids) = toggleItemSelection("all", emptyList(), listOf("a", "b", "c"), "b")
+        assertEquals("selected", mode)
+        assertEquals(listOf("a", "c"), ids)
+    }
+
+    @Test
+    fun persistedPlayerState_roundTripSerialization() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val st = PersistedPlayerState(
+            queue = listOf(Song(id = "10", provider = "netease", title = "稻香")),
+            currentIndex = 0,
+            positionMs = 45_200L,
+            playMode = PlayMode.SHUFFLE,
+            playbackSpeed = 1.25f,
+            volume = 0.8f,
+            sourceMode = SourceSelectionMode.OFFICIAL_ONLY
+        )
+        val decoded = json.decodeFromString<PersistedPlayerState>(json.encodeToString(st))
+        assertEquals(45_200L, decoded.positionMs)
+        assertEquals(PlayMode.SHUFFLE, decoded.playMode)
+        assertEquals(SourceSelectionMode.OFFICIAL_ONLY, decoded.sourceMode)
+        assertEquals("稻香", decoded.queue.first().title)
     }
 }
