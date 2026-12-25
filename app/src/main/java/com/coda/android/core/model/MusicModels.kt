@@ -1,0 +1,301 @@
+package com.coda.android.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class ArtistCredit(
+    val id: String? = null,
+    val name: String = "",
+    val coverUrl: String? = null
+)
+
+@Serializable
+data class AlbumRef(
+    val id: String? = null,
+    val name: String = ""
+)
+
+@Serializable
+data class Song(
+    val id: String,
+    val provider: String = "",
+    val title: String,
+    val artists: List<ArtistCredit> = emptyList(),
+    val album: AlbumRef? = null,
+    val coverUrl: String? = null,
+    val durationMs: Long = 0L,
+    val vip: Boolean = false
+) {
+    val stableKey: String get() = "$provider:$id"
+    val artistText: String
+        get() = artists.mapNotNull { it.name.takeIf(String::isNotBlank) }.joinToString(" / ")
+}
+
+@Serializable
+data class Playlist(
+    val id: String,
+    val provider: String = "",
+    val title: String,
+    val description: String = "",
+    val coverUrl: String? = null,
+    val trackCount: Int? = null,
+    val creatorName: String? = null,
+    val isOwned: Boolean = false
+)
+
+@Serializable
+data class Album(
+    val id: String,
+    val provider: String = "",
+    val title: String,
+    val description: String = "",
+    val coverUrl: String? = null,
+    val artists: List<ArtistCredit> = emptyList(),
+    val trackCount: Int? = null,
+    val publishTime: String? = null
+)
+
+@Serializable
+data class Artist(
+    val id: String,
+    val provider: String = "",
+    val name: String,
+    val description: String = "",
+    val coverUrl: String? = null,
+    val trackCount: Int? = null,
+    val albumCount: Int? = null
+)
+
+@Serializable
+data class LyricWord(
+    val text: String,
+    val startMs: Long,
+    val durationMs: Long
+)
+
+@Serializable
+data class TimedLyricLine(
+    val startMs: Long,
+    val endMs: Long = 0L,
+    val text: String,
+    val translation: String? = null,
+    val romanization: String? = null,
+    val words: List<LyricWord> = emptyList()
+)
+
+@Serializable
+data class LyricsData(
+    val lrc: String = "",
+    val tlyric: String = "",
+    val romalrc: String = "",
+    val yrc: String = "",
+    val qrc: String = "",
+    val krc: String = "",
+    val ttml: String = "",
+    val lines: List<TimedLyricLine> = emptyList()
+)
+
+enum class AudioQuality(val apiValue: String, val label: String) {
+    STANDARD("standard", "标准 128k"),
+    HIGHER("higher", "较高 192k"),
+    EXHIGH("exhigh", "极高 320k"),
+    LOSSLESS("lossless", "无损 FLAC"),
+    HIRES("hires", "Hi-Res"),
+    JYMASTER("jymaster", "超清母带");
+
+    companion object {
+        fun fromApi(raw: String?): AudioQuality =
+            entries.firstOrNull { it.apiValue.equals(raw, ignoreCase = true) } ?: LOSSLESS
+    }
+}
+
+enum class PlayMode(val label: String) {
+    SEQUENTIAL("顺序播放"),
+    SHUFFLE("随机播放"),
+    SINGLE("单曲循环");
+
+    fun next(): PlayMode = when (this) {
+        SEQUENTIAL -> SHUFFLE
+        SHUFFLE -> SINGLE
+        SINGLE -> SEQUENTIAL
+    }
+}
+
+enum class PlaybackStatus {
+    IDLE, LOADING, PLAYING, PAUSED, ERROR
+}
+
+enum class NavTabId(val label: String, val shortLabel: String) {
+    HOME("首页", "首页"),
+    FOR_YOU("为你推荐", "推荐"),
+    SEARCH("搜索", "搜索"),
+    LIBRARY("音乐库", "音乐库"),
+    STATS("听歌统计", "统计"),
+    SETTINGS("设置", "设置");
+
+    companion object {
+        val DEFAULT_ORDER: List<NavTabId> = listOf(HOME, FOR_YOU, SEARCH, LIBRARY, STATS, SETTINGS)
+    }
+}
+
+enum class NavLayoutMode(val label: String) {
+    FLOATING_DOCK("悬浮底栏"),
+    SIDEBAR("经典左侧栏");
+
+    companion object {
+        fun fromRaw(raw: String?): NavLayoutMode =
+            if (raw == "sidebar") SIDEBAR else FLOATING_DOCK
+    }
+}
+
+enum class AppThemeId(val displayName: String) {
+    CORAL("珊瑚玫红"),
+    OCEAN("深海极蓝"),
+    AMETHYST("紫晶暗夜"),
+    EMERALD("翡翠微光"),
+    AMBER("琥珀流金"),
+    ROSE("玫瑰流霜");
+
+    companion object {
+        fun fromRaw(raw: String?): AppThemeId =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CORAL
+    }
+}
+
+@Serializable
+data class AccountRecord(
+    val provider: String,
+    val nickname: String = "",
+    val avatarUrl: String = "",
+    val userId: String = "",
+    val updatedAt: Long = 0L
+)
+
+@Serializable
+data class LocalPlaylist(
+    val id: String,
+    val title: String,
+    val description: String = "本地歌单 · 无需登录",
+    val songs: List<Song> = emptyList(),
+    val createdAt: Long = 0L
+)
+
+@Serializable
+data class PlayHistoryEntry(
+    val song: Song,
+    val playedAt: Long
+)
+
+@Serializable
+data class DiagnosticLogEntry(
+    val timestamp: Long,
+    val scope: String,
+    val level: String,
+    val message: String
+)
+
+@Serializable
+data class PluginSourceDecl(
+    val id: String,
+    val name: String = "",
+    val shortName: String = "",
+    val requires: List<String> = emptyList()
+)
+
+@Serializable
+data class PluginManifest(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String = "",
+    val author: String = "",
+    val main: String = "main.js",
+    val formatVersion: Int = 1,
+    val permissions: List<String> = emptyList(),
+    val hosts: List<String> = emptyList(),
+    val secrets: List<String> = emptyList(),
+    val sources: List<PluginSourceDecl> = emptyList()
+)
+
+@Serializable
+data class InstalledPluginRecord(
+    val manifest: PluginManifest,
+    val scriptPath: String,
+    val enabled: Boolean = true,
+    val approved: Boolean = true,
+    val sourceUrl: String = "",
+    val installedAt: Long = 0L
+)
+
+@Serializable
+data class LxScriptRecord(
+    val id: String,
+    val name: String,
+    val version: String = "",
+    val author: String = "",
+    val description: String = "",
+    val scriptPath: String,
+    val enabled: Boolean = true,
+    val sourceUrl: String = "",
+    val installedAt: Long = 0L
+)
+
+@Serializable
+data class PlayStatEntry(
+    val key: String,
+    val title: String,
+    val artist: String = "",
+    val provider: String = "",
+    val coverUrl: String? = null,
+    val playCount: Int = 0,
+    val listenMs: Long = 0L
+)
+
+sealed class DetailRouteTarget(
+    open val provider: String,
+    open val title: String,
+    open val subtitle: String,
+    open val coverUrl: String?
+) {
+    data class PlaylistTarget(
+        val playlist: Playlist,
+        override val provider: String = playlist.provider,
+        override val title: String = playlist.title,
+        override val subtitle: String = playlist.description,
+        override val coverUrl: String? = playlist.coverUrl
+    ) : DetailRouteTarget(provider, title, subtitle, coverUrl)
+
+    data class AlbumTarget(
+        val album: Album,
+        override val provider: String = album.provider,
+        override val title: String = album.title,
+        override val subtitle: String = album.description,
+        override val coverUrl: String? = album.coverUrl
+    ) : DetailRouteTarget(provider, title, subtitle, coverUrl)
+
+    data class ArtistTarget(
+        val artist: Artist,
+        override val provider: String = artist.provider,
+        override val title: String = artist.name,
+        override val subtitle: String = artist.description,
+        override val coverUrl: String? = artist.coverUrl
+    ) : DetailRouteTarget(provider, title, subtitle, coverUrl)
+
+    data class LikedTarget(
+        override val provider: String,
+        override val title: String,
+        override val subtitle: String,
+        override val coverUrl: String?,
+        val presetSongs: List<Song>
+    ) : DetailRouteTarget(provider, title, subtitle, coverUrl)
+}
+
+data class WebSessionRequest(
+    val title: String = "网页登录",
+    val url: String,
+    val cookieDomains: List<String> = emptyList(),
+    val targetCookies: List<String> = emptyList(),
+    val closeOnUrlContains: String? = null,
+    val userAgent: String? = null,
+    val onDone: (cookies: Map<String, String>, finalUrl: String, cancelled: Boolean) -> Unit
+)

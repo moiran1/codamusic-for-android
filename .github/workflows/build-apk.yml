@@ -1,0 +1,147 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "上传签名 APK 到 GitHub Releases"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Release 标签（留空则使用 v0.1.0）"
+        required: false
+        default: "v0.1.0"
+        type: string
+      release_notes:
+        description: "自定义 Release 说明（留空则自动从 CHANGELOG.md 提取）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  unit-tests:
+    name: JVM Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 准备 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 准备 Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: 运行 JVM 单元测试
+        run: gradle testDebugUnitTest --no-daemon
+
+  build-apk:
+    name: Build Signed Release APK
+    needs: unit-tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 准备 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 准备 Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: 准备签名 Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CODA_STORE_PASSWORD: ${{ secrets.CODA_STORE_PASSWORD }}
+          CODA_KEY_ALIAS: ${{ secrets.CODA_KEY_ALIAS }}
+          CODA_KEY_PASSWORD: ${{ secrets.CODA_KEY_PASSWORD }}
+        run: |
+          set -e
+          mkdir -p keystore
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > keystore/coda-release.jks
+          else
+            keytool -genkeypair -v \
+              -keystore keystore/coda-release.jks \
+              -storepass "${CODA_STORE_PASSWORD:-coda_android_release_key}" \
+              -alias "${CODA_KEY_ALIAS:-coda}" \
+              -keypass "${CODA_KEY_PASSWORD:-coda_android_release_key}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Coda,OU=HarmonyAndAndroid,O=Coda,L=CN,S=CN,C=CN"
+          fi
+
+      - name: 编译签名 Release APK
+        env:
+          CODA_STORE_PASSWORD: ${{ secrets.CODA_STORE_PASSWORD }}
+          CODA_KEY_ALIAS: ${{ secrets.CODA_KEY_ALIAS }}
+          CODA_KEY_PASSWORD: ${{ secrets.CODA_KEY_PASSWORD }}
+        run: |
+          set -e
+          gradle assembleRelease --no-daemon
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/codamusic-for-android.apk
+          ls -lh dist/codamusic-for-android.apk
+
+      - name: 上传 APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codamusic-for-android-apk
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: 发布到 GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
+        run: |
+          set -e
+          TAG="${RELEASE_TAG:-v0.1.0}"
+          NOTES_FILE="/tmp/release-notes.md"
+          if [ -n "$RELEASE_NOTES_INPUT" ]; then
+            printf '%s\n' "$RELEASE_NOTES_INPUT" > "$NOTES_FILE"
+          elif [ -f "CHANGELOG.md" ]; then
+            awk -v tag="$TAG" '
+              index($0, "## [" tag "]") == 1 { flag=1; next }
+              flag && /^## \[/ { flag=0 }
+              flag && /^---$/ { next }
+              flag { print }
+            ' CHANGELOG.md > "$NOTES_FILE"
+          fi
+          if [ ! -s "$NOTES_FILE" ]; then
+            cat > "$NOTES_FILE" <<EOF
+          Coda Music for Android 签名 APK 构建产物（提交：\`$GITHUB_SHA\`），可直接安装到 Android 9+（API 28+）设备。
+          EOF
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "Coda Android $TAG" \
+              --notes-file "$NOTES_FILE"
+          else
+            gh release edit "$TAG" \
+              --title "Coda Android $TAG" \
+              --notes-file "$NOTES_FILE"
+          fi
+          gh release upload "$TAG" "dist/codamusic-for-android.apk" --clobber

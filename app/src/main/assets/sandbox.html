@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Coda Sandbox Host</title>
+</head>
+<body>
+<script>
+(function () {
+  'use strict';
+  var slots = Object.create(null);
+  var preloadCache = Object.create(null);
+  var preloadChunks = Object.create(null);
+
+  function errText(e) {
+    return 'ERR:' + (e && e.stack ? String(e.stack) : String(e));
+  }
+
+  function destroySlotInternal(slotId) {
+    var slot = slots[slotId];
+    if (!slot) {
+      return 'OK';
+    }
+    delete slots[slotId];
+    slot.chunks = [];
+    try {
+      slot.iframe.src = 'about:blank';
+    } catch (_) {}
+    try {
+      slot.iframe.remove();
+    } catch (_) {}
+    return 'OK';
+  }
+
+  window.__coda_host__ = {
+    isReady: function () {
+      var mux = window.__coda_mux__;
+      return (typeof mux === 'object' && mux !== null && typeof mux.syncJson === 'function') ? 'OK' : 'MISSING';
+    },
+
+    createSlot: function (slotId, setupJson) {
+      try {
+        var mux = window.__coda_mux__;
+        if (!mux || typeof mux.syncJson !== 'function') {
+          return 'ERR:__coda_mux__ bridge is missing';
+        }
+        destroySlotInternal(slotId);
+        var iframe = document.createElement('iframe');
+        iframe.style.display = 'none';
+        iframe.width = '0';
+        iframe.height = '0';
+        iframe.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(iframe);
+        var win = iframe.contentWindow;
+        if (!win) {
+          iframe.remove();
+          return 'ERR:iframe contentWindow unavailable';
+        }
+        win.__coda_native__ = {
+          syncJson: function (name, argsJson) {
+            return mux.syncJson(slotId, String(name || ''), String(argsJson || '[]'));
+          },
+          asyncJson: function (name, callId, argsJson) {
+            mux.asyncJson(slotId, String(name || ''), Number(callId) || 0, String(argsJson || '[]'));
+          },
+          settleJson: function (callId, ok, payloadJson) {
+            mux.settleJson(slotId, Number(callId) || 0, Boolean(ok), String(payloadJson || 'null'));
+          }
+        };
+        win.__coda_setup_json__ = String(setupJson || '{}');
+        slots[slotId] = { iframe: iframe, win: win, chunks: [] };
+        return 'OK';
+      } catch (e) {
+        return errText(e);
+      }
+    },
+
+    hasPreload: function (key) {
+      return typeof preloadCache[key] === 'string' && preloadCache[key].length > 0 ? 'YES' : 'NO';
+    },
+
+    pushPreloadChunk: function (key, chunk) {
+      if (!preloadChunks[key]) {
+        preloadChunks[key] = [];
+      }
+      preloadChunks[key].push(String(chunk || ''));
+      return 'OK';
+    },
+
+    commitPreload: function (key) {
+      var list = preloadChunks[key] || [];
+      preloadCache[key] = list.join('');
+      delete preloadChunks[key];
+      return 'OK';
+    },
+
+    evalPreload: function (slotId, key) {
+      var slot = slots[slotId];
+      if (!slot) {
+        return 'ERR:slot not found';
+      }
+      var src = preloadCache[key];
+      if (typeof src !== 'string' || src.length === 0) {
+        return 'ERR:preload missing:' + key;
+      }
+      try {
+        slot.win.eval(src);
+        return 'OK';
+      } catch (e) {
+        return errText(e);
+      }
+    },
+
+    pushChunk: function (slotId, chunk) {
+      var slot = slots[slotId];
+      if (!slot) {
+        return 'ERR:slot not found';
+      }
+      slot.chunks.push(String(chunk || ''));
+      return 'OK';
+    },
+
+    evalSlot: function (slotId, script) {
+      var slot = slots[slotId];
+      if (!slot) {
+        return 'ERR:slot not found';
+      }
+      try {
+        slot.win.eval(String(script || ''));
+        return 'OK';
+      } catch (e) {
+        return errText(e);
+      }
+    },
+
+    evalChunks: function (slotId) {
+      var slot = slots[slotId];
+      if (!slot) {
+        return 'ERR:slot not found';
+      }
+      var src = slot.chunks.join('');
+      slot.chunks = [];
+      try {
+        slot.win.eval(src);
+        src = '';
+        return 'OK';
+      } catch (e) {
+        src = '';
+        return errText(e);
+      }
+    },
+
+    settleSlot: function (slotId, callId, ok, valueJson) {
+      var slot = slots[slotId];
+      if (!slot) {
+        return 'OK';
+      }
+      try {
+        if (typeof slot.win.__coda_settle__ === 'function') {
+          slot.win.__coda_settle__(callId, ok, valueJson);
+        }
+        return 'OK';
+      } catch (e) {
+        return errText(e);
+      }
+    },
+
+    timerSlot: function (slotId, timerId) {
+      var slot = slots[slotId];
+      if (!slot) {
+        return 'OK';
+      }
+      try {
+        if (typeof slot.win.__coda_timer__ === 'function') {
+          slot.win.__coda_timer__(timerId);
+        }
+        return 'OK';
+      } catch (e) {
+        return errText(e);
+      }
+    },
+
+    invokeSlot: function (slotId, callId, sourceId, capability, member, argsJson) {
+      var slot = slots[slotId];
+      if (!slot) {
+        return 'ERR:slot not found';
+      }
+      try {
+        if (member === '__coda_activate__') {
+          if (typeof slot.win.__coda_activate__ !== 'function') {
+            return 'ERR:preload 未成功初始化 __coda_activate__';
+          }
+          slot.win.__coda_activate__(callId);
+        } else {
+          if (typeof slot.win.__coda_invoke__ !== 'function') {
+            return 'ERR:preload 未成功初始化 __coda_invoke__';
+          }
+          slot.win.__coda_invoke__(callId, sourceId, capability, member, argsJson);
+        }
+        return 'OK';
+      } catch (e) {
+        return errText(e);
+      }
+    },
+
+    deactivateSlot: function (slotId) {
+      var slot = slots[slotId];
+      if (!slot) {
+        return 'OK';
+      }
+      try {
+        if (typeof slot.win.__coda_deactivate__ === 'function') {
+          slot.win.__coda_deactivate__();
+        }
+        return 'OK';
+      } catch (e) {
+        return errText(e);
+      }
+    },
+
+    destroySlot: function (slotId) {
+      return destroySlotInternal(slotId);
+    }
+  };
+})();
+</script>
+</body>
+</html>
