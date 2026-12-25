@@ -102,7 +102,7 @@ fun DetailScreen(
                     loading = true
                     val p = runtime.pluginManager.getPlatform(target.provider)
                     if (p != null) {
-                        runCatching { p.getPlaylistDetail(target.playlist.id) }.onSuccess { (pl, list) ->
+                        runCatching { p.getPlaylistDetail(target.playlist) }.onSuccess { (pl, list) ->
                             if (pl != null) {
                                 headerTitle = pl.title
                                 headerSubtitle = pl.description.ifBlank { headerSubtitle }
@@ -118,7 +118,7 @@ fun DetailScreen(
                 loading = true
                 val p = runtime.pluginManager.getPlatform(target.provider)
                 if (p != null) {
-                    runCatching { p.getAlbumDetail(target.album.id) }.onSuccess { (al, list) ->
+                    runCatching { p.getAlbumDetail(target.album) }.onSuccess { (al, list) ->
                         if (al != null) {
                             headerTitle = al.title
                             headerSubtitle = al.description.ifBlank { headerSubtitle }
@@ -133,7 +133,7 @@ fun DetailScreen(
                 loading = true
                 val p = runtime.pluginManager.getPlatform(target.provider)
                 if (p != null) {
-                    runCatching { p.getArtistDetail(target.artist.id) }.onSuccess { (ar, list) ->
+                    runCatching { p.getArtistDetail(target.artist) }.onSuccess { (ar, list) ->
                         if (ar != null) {
                             headerTitle = ar.name
                             headerSubtitle = ar.description.ifBlank { headerSubtitle }

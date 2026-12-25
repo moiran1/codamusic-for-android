@@ -1,6 +1,6 @@
 package com.coda.android.core.crypto
 
-import android.util.Base64
+import java.util.Base64
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.security.KeyFactory
@@ -23,12 +23,17 @@ object HostCrypto {
     private val random = SecureRandom()
 
     fun encodeBase64(bytes: ByteArray, urlSafe: Boolean = false): String {
-        val flags = if (urlSafe) Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING else Base64.NO_WRAP
-        return Base64.encodeToString(bytes, flags)
+        return if (urlSafe) {
+            Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        } else {
+            Base64.getEncoder().encodeToString(bytes)
+        }
     }
 
     fun decodeBase64(text: String): ByteArray {
         val cleaned = text.trim()
+            .replace("\r", "")
+            .replace("\n", "")
             .replace('-', '+')
             .replace('_', '/')
         if (cleaned.isEmpty()) return ByteArray(0)
@@ -37,7 +42,7 @@ object HostCrypto {
             3 -> "$cleaned="
             else -> cleaned
         }
-        return Base64.decode(padded, Base64.DEFAULT)
+        return Base64.getDecoder().decode(padded)
     }
 
     fun encodeHex(bytes: ByteArray): String {

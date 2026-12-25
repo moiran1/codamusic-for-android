@@ -24,7 +24,8 @@ data class Song(
     val album: AlbumRef? = null,
     val coverUrl: String? = null,
     val durationMs: Long = 0L,
-    val vip: Boolean = false
+    val vip: Boolean = false,
+    val dataJson: String? = null
 ) {
     val stableKey: String get() = "$provider:$id"
     val artistText: String
@@ -40,7 +41,8 @@ data class Playlist(
     val coverUrl: String? = null,
     val trackCount: Int? = null,
     val creatorName: String? = null,
-    val isOwned: Boolean = false
+    val isOwned: Boolean = false,
+    val dataJson: String? = null
 )
 
 @Serializable

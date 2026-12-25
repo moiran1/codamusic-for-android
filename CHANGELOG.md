@@ -2,6 +2,23 @@
 
 本文件记录 `codamusic-for-android` 的所有版本变更。GitHub Actions 发布 Release 时会自动提取对应 `## [vX.Y.Z]` 章节作为说明。
 
+## [v0.1.1] - 2026-12-25
+
+修复真机安装 `.codaplugin` 插件必现的 15 秒激活超时问题，并一次性对齐多项插件运行时协议与网络稳定性。
+
+### 修复
+- **根治沙箱冷启动 15 秒激活超时（P0）**：在 `WebViewSandboxHost.attachOrCreateWebView()` 加载 `sandbox.html` 前提前初始化 `readyDeferred` 并维护 `isPageFinished` 状态；`ensureReady()` 新增主线程 `window.__coda_host__.isReady()` 兜底探测，彻底避免冷启动后安装/激活插件死等 15 秒。
+- **修复 `net.fetch` 默认超时被误截成 3 秒（P0）**：新增 `resolveNetTimeoutMs`，当插件或洛雪脚本未指定超时（传入 `timeout: 0`）时回退至默认 20 秒 / 15 秒，不再误钳制为 3 秒。
+- **修复 `unpackBytes` 字符串语义错误（P0）**：对齐鸿蒙 `normalizeBytesLike`，普通 JS 字符串按 UTF-8 转字节，不再误当 Base64 解码；同时兼容 `{ __codaBytes }`、`{ base64 }`、`{ hex }` 与数字数组，并把 `HostCrypto` Base64 切换为 JVM 原生 `java.util.Base64`。
+- **对齐真实 `.codaplugin` 能力协议与数据结构（P0）**：
+  - 播放接口改调 `playback.audio@1` → `getAudioSource`（并支持 `encryption: { scheme, key }` 加密音频标记传递），回退兼容 `getAudioUrl`；
+  - 详情页改调 `catalog@1` → `getPlaylistDetail` / `getAlbumDetail` / `getArtistDetail`（传入完整对象并保留 `Song.dataJson` / `Playlist.dataJson`）；
+  - 补齐 `coda.home@1` 多结构解析、`recommendations@1`（`getRecommendedCollections` / `getDailySongs`）、`coda.charts@1`（`getToplists`）以及 `lyrics@1` 的 `main: { format, text, encrypted }` 逐字/加密歌词解密。
+
+### 优化
+- **GitHub 插件源下载稳定性提升**：`OkHttpNetProvider` 挂载 IPv4 优先 DNS 排序（规避双栈网络 IPv6 黑洞卡死），默认读/写超时放宽至 30 秒；`PluginManager` 增加自动重试 1 次（索引 35 秒 / 插件包 45 秒）并将失败阶段与 URL 写入运行日志。
+- **持久化插件源地址列表**：拉取成功后自动保存插件源 URL，支持一键点击重新拉取与删除，并在安装单项插件时加入 `busy` 防重保护。
+
 ## [v0.1.0] - 2026-12-25
 
 Milestone 1 首个可安装版本：基于 **Kotlin + Jetpack Compose + Media3 (ExoPlayer)** 从零搭建原生 Android 客户端，100% 沿用鸿蒙 `v0.8.4` 设计语言与插件生态。

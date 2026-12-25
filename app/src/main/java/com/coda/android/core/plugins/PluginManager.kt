@@ -10,6 +10,7 @@ import com.coda.android.core.model.LyricsData
 import com.coda.android.core.model.Song
 import com.coda.android.core.model.WebSessionRequest
 import com.coda.android.core.net.NetRequest
+import com.coda.android.core.net.NetResponse
 import com.coda.android.core.net.OkHttpNetProvider
 import com.coda.android.core.sandbox.WebViewSandboxHost
 import com.coda.android.core.storage.AppPreferences
@@ -162,19 +163,48 @@ class PluginManager(
         return rec
     }
 
+    private suspend fun fetchWithRetry(url: String, timeoutMs: Long, attempts: Int = 2): NetResponse {
+        var lastError: Exception? = null
+        for (attempt in 1..attempts) {
+            try {
+                return netProvider.fetch(NetRequest(url = url, timeoutMs = timeoutMs))
+            } catch (e: Exception) {
+                lastError = e
+                val level = if (attempt < attempts) "warn" else "error"
+                log("net", level, "请求失败 ($attempt/$attempts) $url：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+        throw lastError ?: IllegalStateException("网络请求失败：$url")
+    }
+
     suspend fun installPluginFromUrl(url: String): InstalledPluginRecord {
-        val res = netProvider.fetch(NetRequest(url = url, timeoutMs = 30_000L))
-        if (res.status !in 200..299) throw IllegalStateException("下载插件失败：HTTP ${res.status}")
+        log("plugin", "info", "开始下载插件：$url")
+        val res = fetchWithRetry(url = url, timeoutMs = 45_000L)
+        if (res.status !in 200..299) {
+            log("plugin", "error", "下载插件 HTTP ${res.status}：$url")
+            throw IllegalStateException("下载插件失败：HTTP ${res.status}")
+        }
         val bytes = if (res.bodyBase64.isNotEmpty()) HostCrypto.decodeBase64(res.bodyBase64)
         else (res.bodyText ?: "").toByteArray(Charsets.ISO_8859_1)
-        return installPluginFromBytes(bytes, sourceUrl = url)
+        return try {
+            installPluginFromBytes(bytes, sourceUrl = url)
+        } catch (e: Exception) {
+            log("plugin", "error", "安装/激活插件失败 ($url)：${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
     }
 
     suspend fun fetchPluginSourceIndex(indexUrl: String): List<PluginSourceIndexItem> {
-        val res = netProvider.fetch(NetRequest(url = indexUrl, timeoutMs = 20_000L))
-        if (res.status !in 200..299) throw IllegalStateException("获取插件源失败：HTTP ${res.status}")
+        log("plugin", "info", "开始拉取插件源索引：$indexUrl")
+        val res = fetchWithRetry(url = indexUrl, timeoutMs = 35_000L)
+        if (res.status !in 200..299) {
+            log("plugin", "error", "拉取插件源 HTTP ${res.status}：$indexUrl")
+            throw IllegalStateException("获取插件源失败：HTTP ${res.status}")
+        }
         val text = res.bodyText ?: String(HostCrypto.decodeBase64(res.bodyBase64), Charsets.UTF_8)
-        return PluginManifestValidator.parsePluginIndex(text)
+        val items = PluginManifestValidator.parsePluginIndex(text)
+        log("plugin", "info", "已解析插件源索引 ${items.size} 项：$indexUrl")
+        return items
     }
 
     suspend fun installLxScript(code: String, fallbackName: String = "洛雪音源", sourceUrl: String = ""): LxScriptRecord {

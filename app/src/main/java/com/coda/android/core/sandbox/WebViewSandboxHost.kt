@@ -52,6 +52,8 @@ class WebViewSandboxHost(private val appContext: Context) {
     @Volatile
     private var readyDeferred: CompletableDeferred<Unit>? = null
     @Volatile
+    private var isPageFinished: Boolean = false
+    @Volatile
     private var onCrashCallback: (() -> Unit)? = null
 
     val pluginPreloadScript: String by lazy {
@@ -70,6 +72,10 @@ class WebViewSandboxHost(private val appContext: Context) {
     fun attachOrCreateWebView(): WebView {
         val existing = webView
         if (existing != null) return existing
+        isPageFinished = false
+        if (readyDeferred == null || readyDeferred?.isCompleted == true || readyDeferred?.isCancelled == true) {
+            readyDeferred = CompletableDeferred()
+        }
         val wv = WebView(appContext).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = false
@@ -81,6 +87,7 @@ class WebViewSandboxHost(private val appContext: Context) {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (url != null && url.contains("sandbox.html")) {
+                        isPageFinished = true
                         readyDeferred?.complete(Unit)
                     }
                 }
@@ -102,6 +109,7 @@ class WebViewSandboxHost(private val appContext: Context) {
     }
 
     private fun handleCrash() {
+        isPageFinished = false
         readyDeferred?.completeExceptionally(IllegalStateException("WebView 渲染进程已退出"))
         readyDeferred = null
         bridges.clear()
@@ -114,13 +122,35 @@ class WebViewSandboxHost(private val appContext: Context) {
     }
 
     suspend fun ensureReady() {
+        if (webView != null && isPageFinished) {
+            return
+        }
         val existingDef = readyDeferred
         if (existingDef != null && existingDef.isCompleted && !existingDef.isCancelled) {
             return
         }
-        val def = existingDef ?: CompletableDeferred<Unit>().also { readyDeferred = it }
+        val def = if (existingDef == null || existingDef.isCancelled) {
+            CompletableDeferred<Unit>().also { readyDeferred = it }
+        } else {
+            existingDef
+        }
         withContext(Dispatchers.Main) {
             attachOrCreateWebView()
+        }
+        if (isPageFinished) {
+            def.complete(Unit)
+            return
+        }
+        // 兜底探测：防止极早阶段 onPageFinished 已触发但回调未命中
+        val probedOk = try {
+            evalHost("window.__coda_host__ ? window.__coda_host__.isReady() : 'NO'") == "OK"
+        } catch (_: Exception) {
+            false
+        }
+        if (probedOk) {
+            isPageFinished = true
+            def.complete(Unit)
+            return
         }
         withTimeout(15_000L) {
             def.await()

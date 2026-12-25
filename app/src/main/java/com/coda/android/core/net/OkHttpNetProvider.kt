@@ -3,10 +3,13 @@ package com.coda.android.core.net
 import com.coda.android.core.crypto.HostCrypto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 const val DEFAULT_BROWSER_USER_AGENT: String =
@@ -33,10 +36,19 @@ data class NetResponse(
 )
 
 class OkHttpNetProvider {
+    private val ipv4FirstDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            return Dns.SYSTEM.lookup(hostname).sortedBy { addr ->
+                if (addr is Inet4Address) 0 else 1
+            }
+        }
+    }
+
     val sharedClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(ipv4FirstDns)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -49,7 +61,7 @@ class OkHttpNetProvider {
     suspend fun fetch(req: NetRequest): NetResponse = withContext(Dispatchers.IO) {
         val base = if (req.followRedirect) sharedClient else noRedirectClient
         val timeout = req.timeoutMs.coerceIn(3_000L, 60_000L)
-        val client = if (timeout == 25_000L) base else base.newBuilder()
+        val client = if (timeout == 30_000L) base else base.newBuilder()
             .callTimeout(timeout, TimeUnit.MILLISECONDS)
             .readTimeout(timeout, TimeUnit.MILLISECONDS)
             .build()

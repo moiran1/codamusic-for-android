@@ -31,6 +31,25 @@ data class RegisteredSourceInfo(
     val capabilities: Map<String, Set<String>>
 )
 
+internal fun resolveNetTimeoutMs(
+    rawTimeoutMs: Long,
+    defaultMs: Long = 20_000L,
+    maxMs: Long = 60_000L
+): Long = if (rawTimeoutMs > 0L) rawTimeoutMs.coerceIn(3_000L, maxMs) else defaultMs
+
+internal fun normalizeBytesLike(raw: Any?): ByteArray = when (raw) {
+    null, JSONObject.NULL -> ByteArray(0)
+    is String -> raw.toByteArray(Charsets.UTF_8)
+    is JSONObject -> when {
+        raw.has("__codaBytes") && !raw.isNull("__codaBytes") -> HostCrypto.decodeBase64(raw.optString("__codaBytes"))
+        raw.has("base64") && !raw.isNull("base64") -> HostCrypto.decodeBase64(raw.optString("base64"))
+        raw.has("hex") && !raw.isNull("hex") -> HostCrypto.decodeHex(raw.optString("hex"))
+        else -> ByteArray(0)
+    }
+    is JSONArray -> ByteArray(raw.length()) { raw.optInt(it).toByte() }
+    else -> ByteArray(0)
+}
+
 class PluginRuntime(
     private val context: Context,
     val manifest: PluginManifest,
@@ -62,7 +81,7 @@ class PluginRuntime(
 
     fun listSourceIds(): List<String> = registeredSources.keys.toList()
 
-    suspend fun activate(timeoutMs: Long = 10_000L) {
+    suspend fun activate(timeoutMs: Long = 15_000L) {
         if (isActive) return
         val sb = sandboxHost.createSandbox("pl-${manifest.id}")
         sandbox = sb
@@ -108,6 +127,7 @@ class PluginRuntime(
         } catch (e: Exception) {
             isActive = false
             pendingCalls.remove(callId)
+            onLog(manifest.id, "error", "激活失败：${e.message}")
             throw e
         }
     }
@@ -167,15 +187,7 @@ class PluginRuntime(
     private fun packBytes(bytes: ByteArray): JSONObject =
         JSONObject().put("__codaBytes", HostCrypto.encodeBase64(bytes))
 
-    private fun unpackBytes(raw: Any?): ByteArray = when (raw) {
-        is JSONObject -> {
-            val b64 = raw.optString("__codaBytes")
-            if (b64.isNotEmpty()) HostCrypto.decodeBase64(b64) else ByteArray(0)
-        }
-        is String -> HostCrypto.decodeBase64(raw)
-        is JSONArray -> ByteArray(raw.length()) { raw.optInt(it).toByte() }
-        else -> ByteArray(0)
-    }
+    private fun unpackBytes(raw: Any?): ByteArray = normalizeBytesLike(raw)
 
     private fun dispatchSync(name: String, args: JSONArray): Any? = when (name) {
         "log" -> {
@@ -406,7 +418,7 @@ class PluginRuntime(
             headers = headers,
             bodyText = bodyText,
             bodyBase64 = bodyBase64,
-            timeoutMs = opts.optLong("timeout", 20_000L).coerceIn(3_000L, 60_000L),
+            timeoutMs = resolveNetTimeoutMs(opts.optLong("timeout", 0L), defaultMs = 20_000L, maxMs = 60_000L),
             followRedirect = opts.optString("redirect", "follow") == "follow"
         )
         scope.launch {

@@ -1,6 +1,10 @@
 package com.coda.android.core.plugins
 
+import com.coda.android.core.crypto.HostCrypto
+import com.coda.android.core.decryption.ContentDecryption
 import com.coda.android.core.model.Album
+import com.coda.android.core.crypto.HostCrypto
+import com.coda.android.core.decryption.ContentDecryption
 import com.coda.android.core.model.AlbumRef
 import com.coda.android.core.model.Artist
 import com.coda.android.core.model.ArtistCredit
@@ -37,6 +41,10 @@ class ScriptPlatform(
     fun canSearch(): Boolean = hasMember("search@1", "searchSongs")
     fun canLogin(): Boolean = hasMember("auth@1", "login") || hasMember("auth@1", "webLogin")
     fun canHome(): Boolean = hasMember("coda.home@1", "getHomeFeed") ||
+        hasMember("recommendations@1", "getRecommendedCollections") ||
+        hasMember("recommendations@1", "getDailySongs") ||
+        hasMember("coda.charts@1", "getToplists") ||
+        hasMember("explore@1", "getShelves") ||
         hasMember("recommendations@1", "getRecommendedPlaylists") ||
         hasMember("explore@1", "getPlaylists")
 
@@ -63,27 +71,99 @@ class ScriptPlatform(
 
     suspend fun getHomeFeed(): HomeFeedData {
         if (hasMember("coda.home@1", "getHomeFeed")) {
-            val obj = callObj("coda.home@1", "getHomeFeed")
-            if (obj != null) {
-                return HomeFeedData(
-                    playlists = parsePlaylists(obj.optJSONArray("playlists")),
-                    songs = parseSongs(obj.optJSONArray("songs"))
-                )
+            val raw = runtime.invokeMember(sourceId, "coda.home@1", "getHomeFeed", JSONArray()).trim()
+            if (raw.isNotEmpty() && raw != "null") {
+                val parsed = parseHomeFeedRaw(raw)
+                if (parsed.playlists.isNotEmpty() || parsed.songs.isNotEmpty()) {
+                    return parsed
+                }
             }
         }
-        val pls = if (hasMember("recommendations@1", "getRecommendedPlaylists")) {
-            parsePlaylists(callArr("recommendations@1", "getRecommendedPlaylists"))
-        } else if (hasMember("explore@1", "getPlaylists")) {
-            parsePlaylists(callArr("explore@1", "getPlaylists"))
-        } else {
-            emptyList()
+        val pls = when {
+            hasMember("recommendations@1", "getRecommendedCollections") ->
+                parsePlaylists(callArr("recommendations@1", "getRecommendedCollections", JSONArray().put(20)))
+            hasMember("coda.charts@1", "getToplists") ->
+                parsePlaylists(callArr("coda.charts@1", "getToplists"))
+            hasMember("recommendations@1", "getRecommendedPlaylists") ->
+                parsePlaylists(callArr("recommendations@1", "getRecommendedPlaylists"))
+            hasMember("explore@1", "getPlaylists") ->
+                parsePlaylists(callArr("explore@1", "getPlaylists"))
+            else -> emptyList()
         }
-        val songs = if (hasMember("recommendations@1", "getRecommendedSongs")) {
-            parseSongs(callArr("recommendations@1", "getRecommendedSongs"))
-        } else {
-            emptyList()
+        val songs = when {
+            hasMember("recommendations@1", "getDailySongs") ->
+                parseSongs(callArr("recommendations@1", "getDailySongs"))
+            hasMember("recommendations@1", "getRecommendedSongs") ->
+                parseSongs(callArr("recommendations@1", "getRecommendedSongs"))
+            else -> emptyList()
         }
         return HomeFeedData(pls, songs)
+    }
+
+    private fun parseHomeFeedRaw(raw: String): HomeFeedData {
+        val playlists = mutableListOf<Playlist>()
+        val songs = mutableListOf<Song>()
+        val seenPl = mutableSetOf<String>()
+        val seenSong = mutableSetOf<String>()
+
+        fun pushPlaylist(pl: Playlist) {
+            if (pl.id.isNotBlank() && seenPl.add(pl.id)) playlists.add(pl)
+        }
+        fun pushSong(s: Song) {
+            if (s.id.isNotBlank() && seenSong.add(s.id)) songs.add(s)
+        }
+        fun looksLikeSong(o: JSONObject): Boolean =
+            o.has("artists") || o.has("durationMs") || o.has("duration") || o.has("album")
+
+        fun parseSectionArray(arr: JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val sec = arr.optJSONObject(i) ?: continue
+                val secType = sec.optString("type").ifBlank { sec.optString("kind") }.lowercase()
+                val items = sec.optJSONArray("items")
+                if (items != null) {
+                    for (j in 0 until items.length()) {
+                        val item = items.optJSONObject(j) ?: continue
+                        if (secType == "songs" || secType == "tracks" || (secType.isEmpty() && looksLikeSong(item))) {
+                            parseSingleSong(item)?.let(::pushSong)
+                        } else if (secType == "playlists" || secType == "collections" || secType == "charts" || item.has("title")) {
+                            pushPlaylist(parsePlaylist(item))
+                        }
+                    }
+                }
+                parsePlaylists(sec.optJSONArray("playlists")).forEach(::pushPlaylist)
+                parseSongs(sec.optJSONArray("songs")).forEach(::pushSong)
+            }
+        }
+
+        try {
+            if (raw.startsWith("[")) {
+                parseSectionArray(JSONArray(raw))
+            } else {
+                val root = JSONObject(raw)
+                parsePlaylists(root.optJSONArray("playlists")).forEach(::pushPlaylist)
+                parseSongs(root.optJSONArray("songs")).forEach(::pushSong)
+                parseSectionArray(root.optJSONArray("sections"))
+                parseSectionArray(root.optJSONArray("shelves"))
+                parseSectionArray(root.optJSONArray("items"))
+
+                val reserved = setOf("sections", "shelves", "items", "playlists", "songs")
+                for (key in root.keys()) {
+                    if (key in reserved) continue
+                    val slotArr = root.optJSONArray(key) ?: continue
+                    for (j in 0 until slotArr.length()) {
+                        val item = slotArr.optJSONObject(j) ?: continue
+                        if (looksLikeSong(item)) {
+                            parseSingleSong(item)?.let(::pushSong)
+                        } else if (item.has("title") || item.has("name")) {
+                            pushPlaylist(parsePlaylist(item))
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return HomeFeedData(playlists, songs)
     }
 
     suspend fun searchSongs(keyword: String, limit: Int = 30): List<Song> {
@@ -106,45 +186,87 @@ class ScriptPlatform(
         return parseArtistsList(callArr("search@1", "searchArtists", JSONArray().put(keyword).put(limit).put(0)))
     }
 
-    suspend fun getPlaylistDetail(playlistId: String): Pair<Playlist?, List<Song>> {
-        if (!hasMember("catalog@1", "getPlaylist")) return Pair(null, emptyList())
-        val obj = callObj("catalog@1", "getPlaylist", JSONArray().put(playlistId)) ?: return Pair(null, emptyList())
+    suspend fun getPlaylistDetail(playlist: Playlist): Pair<Playlist?, List<Song>> {
+        val obj = when {
+            hasMember("catalog@1", "getPlaylistDetail") -> {
+                val pObj = JSONObject().put("id", playlist.id).put("title", playlist.title)
+                if (!playlist.dataJson.isNullOrBlank()) {
+                    try { pObj.put("data", JSONObject(playlist.dataJson)) } catch (_: Exception) {}
+                }
+                callObj("catalog@1", "getPlaylistDetail", JSONArray().put(pObj))
+            }
+            hasMember("catalog@1", "getPlaylist") -> callObj("catalog@1", "getPlaylist", JSONArray().put(playlist.id))
+            else -> null
+        } ?: return Pair(null, emptyList())
         val pl = obj.optJSONObject("playlist")?.let(::parsePlaylist)
         val songs = parseSongs(obj.optJSONArray("songs") ?: obj.optJSONArray("tracks"))
         return Pair(pl, songs)
     }
 
-    suspend fun getAlbumDetail(albumId: String): Pair<Album?, List<Song>> {
-        if (!hasMember("catalog@1", "getAlbum")) return Pair(null, emptyList())
-        val obj = callObj("catalog@1", "getAlbum", JSONArray().put(albumId)) ?: return Pair(null, emptyList())
+    suspend fun getPlaylistDetail(playlistId: String): Pair<Playlist?, List<Song>> =
+        getPlaylistDetail(Playlist(id = playlistId, provider = sourceId, title = ""))
+
+    suspend fun getAlbumDetail(album: Album): Pair<Album?, List<Song>> {
+        val obj = when {
+            hasMember("catalog@1", "getAlbumDetail") -> {
+                val aObj = JSONObject().put("id", album.id).put("title", album.title)
+                callObj("catalog@1", "getAlbumDetail", JSONArray().put(aObj))
+            }
+            hasMember("catalog@1", "getAlbum") -> callObj("catalog@1", "getAlbum", JSONArray().put(album.id))
+            else -> null
+        } ?: return Pair(null, emptyList())
         val al = obj.optJSONObject("album")?.let(::parseAlbum)
         val songs = parseSongs(obj.optJSONArray("songs") ?: obj.optJSONArray("tracks"))
         return Pair(al, songs)
     }
 
-    suspend fun getArtistDetail(artistId: String): Pair<Artist?, List<Song>> {
-        if (!hasMember("catalog@1", "getArtist")) return Pair(null, emptyList())
-        val obj = callObj("catalog@1", "getArtist", JSONArray().put(artistId)) ?: return Pair(null, emptyList())
+    suspend fun getAlbumDetail(albumId: String): Pair<Album?, List<Song>> =
+        getAlbumDetail(Album(id = albumId, provider = sourceId, title = ""))
+
+    suspend fun getArtistDetail(artist: Artist): Pair<Artist?, List<Song>> {
+        val obj = when {
+            hasMember("catalog@1", "getArtistDetail") -> {
+                val aObj = JSONObject().put("id", artist.id).put("name", artist.name)
+                callObj("catalog@1", "getArtistDetail", JSONArray().put(aObj))
+            }
+            hasMember("catalog@1", "getArtist") -> callObj("catalog@1", "getArtist", JSONArray().put(artist.id))
+            else -> null
+        } ?: return Pair(null, emptyList())
         val ar = obj.optJSONObject("artist")?.let(::parseArtist)
         val songs = parseSongs(obj.optJSONArray("songs") ?: obj.optJSONArray("hotSongs"))
         return Pair(ar, songs)
     }
 
+    suspend fun getArtistDetail(artistId: String): Pair<Artist?, List<Song>> =
+        getArtistDetail(Artist(id = artistId, provider = sourceId, name = ""))
+
     suspend fun getAudioUrl(song: Song, quality: AudioQuality): ResolvedAudioStream? {
-        if (!hasMember("playback.audio@1", "getAudioUrl")) return null
+        val member = when {
+            hasMember("playback.audio@1", "getAudioSource") -> "getAudioSource"
+            hasMember("playback.audio@1", "getAudioUrl") -> "getAudioUrl"
+            else -> return null
+        }
         val songJson = songToJson(song)
         val raw = runtime.invokeMember(
             sourceId,
             "playback.audio@1",
-            "getAudioUrl",
+            member,
             JSONArray().put(songJson).put(quality.apiValue),
             timeoutMs = 30_000L
         ).trim()
         if (raw.isEmpty() || raw == "null") return null
         return if (raw.startsWith("{")) {
             val obj = JSONObject(raw)
-            val url = obj.optString("url")
+            var url = obj.optString("url")
             if (url.isBlank()) return null
+            val encObj = obj.optJSONObject("encryption")
+            if (encObj != null) {
+                val scheme = encObj.optString("scheme").lowercase()
+                val key = encObj.optString("key")
+                if ((scheme == "qmc" || scheme == "qishui") && key.isNotBlank()) {
+                    url = ContentDecryption.carryingKey(scheme, key, url)
+                }
+            }
             val headers = linkedMapOf<String, String>()
             obj.optJSONObject("headers")?.let { h ->
                 for (k in h.keys()) headers[k] = h.optString(k)
@@ -159,14 +281,44 @@ class ScriptPlatform(
     suspend fun getLyrics(song: Song): LyricsData? {
         if (!hasMember("lyrics@1", "getLyrics")) return null
         val obj = callObj("lyrics@1", "getLyrics", JSONArray().put(songToJson(song))) ?: return null
+        var lrc = obj.optString("lrc")
+        var yrc = obj.optString("yrc")
+        var qrc = obj.optString("qrc")
+        var krc = obj.optString("krc")
+        val ttml = obj.optString("ttml")
+        val mainObj = obj.optJSONObject("main")
+        if (mainObj != null) {
+            val fmt = mainObj.optString("format", "yrc").lowercase()
+            var text = mainObj.optString("text")
+            val encrypted = mainObj.optBoolean("encrypted", false)
+            if (text.isNotBlank()) {
+                if (encrypted && (fmt == "qrc" || fmt == "krc")) {
+                    text = runCatching {
+                        ContentDecryption.decryptLyrics(fmt, text) { HostCrypto.inflate(it, "zlib") }
+                    }.getOrDefault(text)
+                }
+                when (fmt) {
+                    "yrc" -> if (yrc.isBlank()) yrc = text
+                    "qrc" -> if (qrc.isBlank()) qrc = text
+                    "krc" -> if (krc.isBlank()) krc = text
+                    "lrcx" -> {
+                        val decoded = runCatching {
+                            ContentDecryption.decryptLyrics("lrcx", text) { HostCrypto.inflate(it, "zlib") }
+                        }.getOrDefault(text)
+                        if (lrc.isBlank()) lrc = decoded
+                    }
+                    else -> if (lrc.isBlank()) lrc = text
+                }
+            }
+        }
         val raw = LyricsData(
-            lrc = obj.optString("lrc"),
-            tlyric = obj.optString("tlyric").ifBlank { obj.optString("translation") },
-            romalrc = obj.optString("romalrc").ifBlank { obj.optString("romanization") },
-            yrc = obj.optString("yrc"),
-            qrc = obj.optString("qrc"),
-            krc = obj.optString("krc"),
-            ttml = obj.optString("ttml")
+            lrc = lrc,
+            tlyric = obj.optString("translation").ifBlank { obj.optString("tlyric") },
+            romalrc = obj.optString("romanization").ifBlank { obj.optString("romalrc") },
+            yrc = yrc,
+            qrc = qrc,
+            krc = krc,
+            ttml = ttml
         )
         return raw.copy(lines = LyricParser.parseLyricsData(raw))
     }
@@ -194,33 +346,39 @@ class ScriptPlatform(
             song.album?.let { put("album", JSONObject().put("name", it.name).apply { it.id?.let { id -> put("id", id) } }) }
             song.coverUrl?.let { put("coverUrl", it) }
             if (song.durationMs > 0) put("durationMs", song.durationMs)
+            if (!song.dataJson.isNullOrBlank()) {
+                try { put("data", JSONObject(song.dataJson)) } catch (_: Exception) {}
+            }
         }
+
+    private fun parseSingleSong(o: JSONObject): Song? {
+        val id = o.optString("id")
+        if (id.isBlank()) return null
+        val artists = parseArtistCredits(o.opt("artists"))
+        val album = when (val al = o.opt("album")) {
+            is String -> AlbumRef(name = al)
+            is JSONObject -> AlbumRef(al.optString("id").takeIf(String::isNotBlank), al.optString("name"))
+            else -> null
+        }
+        return Song(
+            id = id,
+            provider = o.optString("provider", sourceId).ifBlank { sourceId },
+            title = o.optString("title", o.optString("name", "未知歌曲")),
+            artists = artists,
+            album = album,
+            coverUrl = o.optString("coverUrl").ifBlank { o.optString("cover") }.takeIf(String::isNotBlank),
+            durationMs = o.optLong("durationMs", o.optLong("duration", 0L)),
+            vip = o.optBoolean("vip", false),
+            dataJson = o.optJSONObject("data")?.toString()
+        )
+    }
 
     private fun parseSongs(arr: JSONArray?): List<Song> {
         if (arr == null) return emptyList()
         val out = mutableListOf<Song>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val id = o.optString("id")
-            if (id.isBlank()) continue
-            val artists = parseArtistCredits(o.opt("artists"))
-            val album = when (val al = o.opt("album")) {
-                is String -> AlbumRef(name = al)
-                is JSONObject -> AlbumRef(al.optString("id").takeIf(String::isNotBlank), al.optString("name"))
-                else -> null
-            }
-            out.add(
-                Song(
-                    id = id,
-                    provider = o.optString("provider", sourceId).ifBlank { sourceId },
-                    title = o.optString("title", o.optString("name", "未知歌曲")),
-                    artists = artists,
-                    album = album,
-                    coverUrl = o.optString("coverUrl").ifBlank { o.optString("cover") }.takeIf(String::isNotBlank),
-                    durationMs = o.optLong("durationMs", o.optLong("duration", 0L)),
-                    vip = o.optBoolean("vip", false)
-                )
-            )
+            parseSingleSong(o)?.let(out::add)
         }
         return out
     }
@@ -243,7 +401,8 @@ class ScriptPlatform(
         coverUrl = o.optString("coverUrl").ifBlank { o.optString("cover") }.takeIf(String::isNotBlank),
         trackCount = if (o.has("trackCount")) o.optInt("trackCount") else null,
         creatorName = o.optString("creatorName").takeIf(String::isNotBlank),
-        isOwned = o.optBoolean("isOwned", false)
+        isOwned = o.optBoolean("isOwned", false),
+        dataJson = o.optJSONObject("data")?.toString()
     )
 
     private fun parseAlbums(arr: JSONArray?): List<Album> {

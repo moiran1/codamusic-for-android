@@ -231,7 +231,7 @@ class LxRuntime(
                 method = method,
                 headers = headers,
                 bodyText = bodyText,
-                timeoutMs = payload.optLong("timeout", 15_000L).coerceIn(3_000L, 30_000L)
+                timeoutMs = resolveNetTimeoutMs(payload.optLong("timeout", 0L), defaultMs = 15_000L, maxMs = 30_000L)
             )
             scope.launch {
                 try {

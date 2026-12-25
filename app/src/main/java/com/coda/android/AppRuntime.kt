@@ -84,6 +84,9 @@ class AppRuntime(context: Context) {
     private val _playStats = MutableStateFlow(prefs.playStats)
     val playStats: StateFlow<List<PlayStatEntry>> = _playStats.asStateFlow()
 
+    private val _pluginSources = MutableStateFlow(prefs.pluginSources)
+    val pluginSources: StateFlow<List<String>> = _pluginSources.asStateFlow()
+
     private val _pickerSong = MutableStateFlow<Song?>(null)
     val pickerSong: StateFlow<Song?> = _pickerSong.asStateFlow()
 
@@ -166,6 +169,20 @@ class AppRuntime(context: Context) {
     fun setCacheLimitMb(mb: Int) {
         prefs.cacheLimitMb = mb
         cacheManager.setMaxLimitMb(mb)
+    }
+
+    fun addPluginSource(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        val next = listOf(trimmed) + _pluginSources.value.filterNot { it == trimmed }
+        prefs.pluginSources = next
+        _pluginSources.value = next
+    }
+
+    fun removePluginSource(url: String) {
+        val next = _pluginSources.value.filterNot { it == url }
+        prefs.pluginSources = next
+        _pluginSources.value = next
     }
 
     fun moveTab(index: Int, delta: Int) {

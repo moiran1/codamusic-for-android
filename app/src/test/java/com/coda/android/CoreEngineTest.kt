@@ -1,5 +1,6 @@
 package com.coda.android
 
+import com.coda.android.core.crypto.HostCrypto
 import com.coda.android.core.decryption.AudioContainer
 import com.coda.android.core.decryption.ContentDecryption
 import com.coda.android.core.decryption.QMCDecryptor
@@ -9,6 +10,11 @@ import com.coda.android.core.player.LyricClockAnchor
 import com.coda.android.core.player.LyricParser
 import com.coda.android.core.plugins.LxRuntime
 import com.coda.android.core.plugins.PluginManifestValidator
+import com.coda.android.core.plugins.normalizeBytesLike
+import com.coda.android.core.plugins.resolveNetTimeoutMs
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -100,5 +106,59 @@ class CoreEngineTest {
         assertEquals("洛雪测试源", meta.name)
         assertEquals("2.0.1", meta.version)
         assertEquals("Tester", meta.author)
+    }
+
+    @Test
+    fun normalizeBytesLike_handlesUtf8AndEnvelopes() {
+        val utf8Sample = "你好Coda"
+        assertArrayEquals(utf8Sample.toByteArray(Charsets.UTF_8), normalizeBytesLike(utf8Sample))
+
+        val rawBytes = byteArrayOf(0x01, 0x0A, 0x7F.toByte(), 0xFF.toByte())
+        val codaEnv = JSONObject().put("__codaBytes", HostCrypto.encodeBase64(rawBytes))
+        assertArrayEquals(rawBytes, normalizeBytesLike(codaEnv))
+
+        val b64Env = JSONObject().put("base64", HostCrypto.encodeBase64(rawBytes))
+        assertArrayEquals(rawBytes, normalizeBytesLike(b64Env))
+
+        val hexEnv = JSONObject().put("hex", "010a7fff")
+        assertArrayEquals(rawBytes, normalizeBytesLike(hexEnv))
+
+        val arrEnv = JSONArray().put(1).put(10).put(127).put(255)
+        assertArrayEquals(rawBytes, normalizeBytesLike(arrEnv))
+
+        assertArrayEquals(ByteArray(0), normalizeBytesLike(null))
+        assertArrayEquals(ByteArray(0), normalizeBytesLike(JSONObject.NULL))
+    }
+
+    @Test
+    fun resolveNetTimeoutMs_usesDefaultForZeroAndClampsBounds() {
+        assertEquals(20_000L, resolveNetTimeoutMs(0L))
+        assertEquals(15_000L, resolveNetTimeoutMs(-500L, defaultMs = 15_000L))
+        assertEquals(3_000L, resolveNetTimeoutMs(100L))
+        assertEquals(60_000L, resolveNetTimeoutMs(120_000L))
+        assertEquals(30_000L, resolveNetTimeoutMs(45_000L, maxMs = 30_000L))
+        assertEquals(12_000L, resolveNetTimeoutMs(12_000L))
+    }
+
+    @Test
+    fun parsePluginIndex_supportsArrayAndObjectWithDownloadUrl() {
+        val arrJson = """[{"id":"a","name":"插件A","version":"1.0.0","url":"https://example.com/a.codaplugin"}]"""
+        val arrItems = PluginManifestValidator.parsePluginIndex(arrJson)
+        assertEquals(1, arrItems.size)
+        assertEquals("a", arrItems[0].id)
+        assertEquals("https://example.com/a.codaplugin", arrItems[0].url)
+
+        val objJson = """
+            {
+              "plugins": [
+                {"id":"b","name":{"zh-Hans":"插件B"},"version":"2.0.0","downloadUrl":"https://example.com/b.codaplugin","description":"描述B"}
+              ]
+            }
+        """.trimIndent()
+        val objItems = PluginManifestValidator.parsePluginIndex(objJson)
+        assertEquals(1, objItems.size)
+        assertEquals("插件B", objItems[0].name)
+        assertEquals("https://example.com/b.codaplugin", objItems[0].url)
+        assertEquals("描述B", objItems[0].description)
     }
 }

@@ -84,6 +84,7 @@ fun SettingsScreen(
     val pluginVersion by runtime.pluginManager.version.collectAsState()
     val logs by runtime.pluginManager.logs.collectAsState()
     val navOrder by runtime.navTabOrder.collectAsState()
+    val savedSources by runtime.pluginSources.collectAsState()
 
     var activeMenu by remember { mutableStateOf("root") }
     var showLogs by remember { mutableStateOf(false) }
@@ -91,6 +92,7 @@ fun SettingsScreen(
     var pluginUrl by remember { mutableStateOf("") }
     var sourceItems by remember { mutableStateOf<List<PluginSourceIndexItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
+    var installingUrl by remember { mutableStateOf("") }
 
     fun setMenu(next: String) {
         activeMenu = next
@@ -362,6 +364,7 @@ fun SettingsScreen(
                                                 busy = true
                                                 runCatching {
                                                     sourceItems = runtime.pluginManager.fetchPluginSourceIndex(u)
+                                                    runtime.addPluginSource(u)
                                                     runtime.showToast("获取到 ${sourceItems.size} 个插件")
                                                 }.onFailure { runtime.showToast("拉取失败：${it.message}") }
                                                 busy = false
@@ -371,8 +374,49 @@ fun SettingsScreen(
                                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                                    ) { Text("拉取源列表", fontSize = 12.sp) }
+                                    ) { Text(if (busy && installingUrl.isEmpty()) "处理中..." else "拉取源列表", fontSize = 12.sp) }
+                                    if (savedSources.isNotEmpty()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("已保存的插件源", color = palette.textSecondary, fontSize = 11.sp)
+                                        savedSources.forEach { savedUrl ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    savedUrl,
+                                                    color = palette.textPrimary,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable(enabled = !busy) {
+                                                            indexUrl = savedUrl
+                                                            scope.launch {
+                                                                busy = true
+                                                                runCatching {
+                                                                    sourceItems = runtime.pluginManager.fetchPluginSourceIndex(savedUrl)
+                                                                    runtime.showToast("获取到 ${sourceItems.size} 个插件")
+                                                                }.onFailure { runtime.showToast("拉取失败：${it.message}") }
+                                                                busy = false
+                                                            }
+                                                        }
+                                                        .padding(vertical = 4.dp)
+                                                )
+                                                Text(
+                                                    "删除",
+                                                    color = palette.danger,
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier
+                                                        .clickable(enabled = !busy) { runtime.removePluginSource(savedUrl) }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     sourceItems.forEach { item ->
+                                        val isInstallingThis = installingUrl == item.url
                                         Row(
                                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -381,15 +425,23 @@ fun SettingsScreen(
                                                 Text("${item.name} ${item.version}", color = palette.textPrimary, fontSize = 13.sp)
                                                 Text(item.description, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
-                                            Text("安装", color = palette.accent, fontSize = 12.sp,
-                                                modifier = Modifier.clickable {
+                                            Text(
+                                                if (isInstallingThis) "安装中..." else "安装",
+                                                color = if (busy) palette.textMuted else palette.accent,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.clickable(enabled = !busy) {
                                                     scope.launch {
+                                                        busy = true
+                                                        installingUrl = item.url
                                                         runCatching {
                                                             val rec = runtime.pluginManager.installPluginFromUrl(item.url)
                                                             runtime.showToast("已安装：${rec.manifest.name}")
                                                         }.onFailure { runtime.showToast("安装失败：${it.message}") }
+                                                        installingUrl = ""
+                                                        busy = false
                                                     }
-                                                }.padding(8.dp))
+                                                }.padding(8.dp)
+                                            )
                                         }
                                     }
                                 }
