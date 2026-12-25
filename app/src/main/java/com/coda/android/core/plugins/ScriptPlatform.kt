@@ -3,8 +3,6 @@ package com.coda.android.core.plugins
 import com.coda.android.core.crypto.HostCrypto
 import com.coda.android.core.decryption.ContentDecryption
 import com.coda.android.core.model.Album
-import com.coda.android.core.crypto.HostCrypto
-import com.coda.android.core.decryption.ContentDecryption
 import com.coda.android.core.model.AlbumRef
 import com.coda.android.core.model.Artist
 import com.coda.android.core.model.ArtistCredit
