@@ -147,7 +147,7 @@ fun HomeScreen(
             val fmSongs = if (target != null) runCatching { target.getPersonalFm() }.getOrDefault(emptyList()) else emptyList()
             if (fmSongs.isNotEmpty()) {
                 runtime.player.playQueue(fmSongs, 0) {
-                    runCatching { target?.getPersonalFm() }.getOrDefault(emptyList())
+                    runCatching { target?.getPersonalFm() }.getOrNull().orEmpty()
                 }
                 runtime.showToast("已开启私人漫游 FM")
             } else if (songs.isNotEmpty()) {
