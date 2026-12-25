@@ -120,6 +120,7 @@ fun MainShellScreen(runtime: AppRuntime) {
                     NavTabId.FOR_YOU -> ForYouScreen(
                         runtime = runtime,
                         bottomInsetDp = layout.contentBottomInsetDp,
+                        onOpenDetail = { detailStack.add(it) },
                         onGoSettings = {
                             activeTab = NavTabId.SETTINGS
                             detailStack.clear()
@@ -170,13 +171,16 @@ fun MainShellScreen(runtime: AppRuntime) {
                         .padding(horizontal = 12.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 14.dp, start = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 16.dp, start = 6.dp)) {
                         Box(
-                            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(palette.accent),
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(palette.accent),
                             contentAlignment = Alignment.Center
-                        ) { Icon(Icons.Rounded.MusicNote, null, tint = Color.White, modifier = Modifier.size(16.dp)) }
+                        ) { Icon(Icons.Rounded.MusicNote, null, tint = palette.accentTextOn, modifier = Modifier.size(18.dp)) }
                         Spacer(Modifier.width(10.dp))
-                        Text("Coda", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text("Coda", color = palette.textPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     }
                     navOrder.forEach { tab ->
                         val active = tab == activeTab
@@ -202,16 +206,17 @@ fun MainShellScreen(runtime: AppRuntime) {
                 }
             }
 
-            // 手机 / 平板竖屏 56dp 底栏
+            // 手机 / 平板竖屏 56dp 底栏（选中态柔和胶囊指示，借鉴 NeriPlayer CleanTabLens）
             if (!layout.useWideSidebar && !layout.useWideFloatingDock && layout.showPrimaryNav) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(palette.sidebarBg)
+                        .background(palette.glassBg)
                         .border(0.5.dp, palette.hairline)
                         .navigationBarsPadding()
-                        .height(BOTTOM_BAR_HEIGHT_DP.dp),
+                        .height(BOTTOM_BAR_HEIGHT_DP.dp)
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     navOrder.forEach { tab ->
@@ -219,7 +224,10 @@ fun MainShellScreen(runtime: AppRuntime) {
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (active) palette.accentSoft else Color.Transparent)
+                                .border(if (active) 0.5.dp else 0.dp, if (active) palette.accentBorder else Color.Transparent, RoundedCornerShape(16.dp))
                                 .clickable {
                                     activeTab = tab
                                     detailStack.clear()
@@ -227,9 +235,14 @@ fun MainShellScreen(runtime: AppRuntime) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Icon(tabIcon(tab), null, tint = if (active) palette.accent else palette.textSecondary, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.height(2.dp))
-                            Text(tab.shortLabel, color = if (active) palette.accent else palette.textSecondary, fontSize = 10.sp)
+                            Icon(tabIcon(tab), null, tint = if (active) palette.accent else palette.textSecondary, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.height(1.dp))
+                            Text(
+                                tab.shortLabel,
+                                color = if (active) palette.accent else palette.textSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            )
                         }
                     }
                 }
@@ -267,10 +280,15 @@ fun MainShellScreen(runtime: AppRuntime) {
                         Row(
                             modifier = Modifier
                                 .height(60.dp)
-                                .shadow(16.dp, dockShape, ambientColor = Color.Black, spotColor = Color.Black)
+                                .shadow(
+                                    elevation = if (palette.isLight) 12.dp else 18.dp,
+                                    shape = dockShape,
+                                    ambientColor = Color.Black.copy(alpha = if (palette.isLight) 0.14f else 0.7f),
+                                    spotColor = Color.Black.copy(alpha = if (palette.isLight) 0.16f else 0.8f)
+                                )
                                 .clip(dockShape)
-                                .background(Color(0xE0181823))
-                                .border(0.6.dp, Color(0x2BFFFFFF), dockShape)
+                                .background(palette.glassBg)
+                                .border(0.7.dp, palette.hairlineStrong, dockShape)
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -283,7 +301,7 @@ fun MainShellScreen(runtime: AppRuntime) {
                                         .height(46.dp)
                                         .clip(RoundedCornerShape(23.dp))
                                         .background(if (active) palette.accentSoft else Color.Transparent)
-                                        .border(if (active) 0.5.dp else 0.dp, if (active) palette.accentBorder else Color.Transparent, RoundedCornerShape(23.dp))
+                                        .border(if (active) 0.6.dp else 0.dp, if (active) palette.accentBorder else Color.Transparent, RoundedCornerShape(23.dp))
                                         .clickable {
                                             activeTab = tab
                                             detailStack.clear()
@@ -291,8 +309,13 @@ fun MainShellScreen(runtime: AppRuntime) {
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
                                 ) {
-                                    Icon(tabIcon(tab), null, tint = if (active) palette.accent else Color(0xFFD0D0DC), modifier = Modifier.size(18.dp))
-                                    Text(tab.shortLabel, color = if (active) palette.accent else Color(0xFFB8B8C6), fontSize = 10.sp)
+                                    Icon(tabIcon(tab), null, tint = if (active) palette.accent else palette.textPrimary.copy(alpha = 0.82f), modifier = Modifier.size(18.dp))
+                                    Text(
+                                        tab.shortLabel,
+                                        color = if (active) palette.accent else palette.textSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                    )
                                 }
                             }
                         }

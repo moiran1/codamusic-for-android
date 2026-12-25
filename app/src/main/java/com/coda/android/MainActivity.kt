@@ -11,14 +11,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
 import com.coda.android.ui.screens.MainShellScreen
 import com.coda.android.ui.theme.CodaTheme
+import com.coda.android.ui.theme.LocalCodaPalette
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,6 +37,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeId by runtime.themeId.collectAsState()
             CodaTheme(themeId = themeId) {
+                val palette = LocalCodaPalette.current
+                val view = LocalView.current
+                SideEffect {
+                    val insetsController = WindowCompat.getInsetsController(window, view)
+                    insetsController.isAppearanceLightStatusBars = palette.isLight
+                    insetsController.isAppearanceLightNavigationBars = palette.isLight
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     // 全局唯一离屏 WebView 沙箱宿主（1dp×1dp，零触控拦截）
                     AndroidView(

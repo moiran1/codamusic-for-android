@@ -41,21 +41,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.coda.android.AppRuntime
 import com.coda.android.core.model.DetailRouteTarget
 import com.coda.android.core.model.Song
 import com.coda.android.ui.components.BioDetailDialog
+import com.coda.android.ui.components.CodaAsyncCover
 import com.coda.android.ui.components.CodaSearchBar
+import com.coda.android.ui.components.CodaSongRow
+import com.coda.android.ui.components.CoverHeroGradientBackground
+import com.coda.android.ui.components.PlatformTag
+import com.coda.android.ui.components.platformDisplayLabel
 import com.coda.android.ui.theme.LocalCodaPalette
 import kotlin.random.Random
 
@@ -70,6 +72,8 @@ fun DetailScreen(
     val palette = LocalCodaPalette.current
     val likedSongs by runtime.likedSongs.collectAsState()
     val localPlaylists by runtime.localPlaylists.collectAsState()
+    val playerUi by runtime.player.uiState.collectAsState()
+    val currentKey = playerUi.currentSong?.stableKey
 
     var songs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var headerTitle by remember { mutableStateOf(target.title) }
@@ -159,97 +163,113 @@ fun DetailScreen(
         if (showBioDialog) showBioDialog = false else onClose()
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0F))) {
-        if (headerCover.isNotBlank()) {
-            AsyncImage(
-                model = headerCover,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().height(340.dp).blur(56.dp),
-                alpha = 0.42f
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(360.dp)
-                    .background(Brush.verticalGradient(listOf(Color(0x440A0A0F), Color(0xFF0A0A0F))))
-            )
-        }
+    val bgBase = palette.canvasBg
+
+    Box(modifier = Modifier.fillMaxSize().background(bgBase)) {
+        // 全版本 Android / 卓易通 100% 兼容取色渐变 Hero 背景
+        CoverHeroGradientBackground(
+            coverUrl = headerCover,
+            accent = palette.accent,
+            fallbackBg = bgBase,
+            modifier = Modifier.fillMaxWidth().height(340.dp)
+        )
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+            // 顶部导航返回胶囊
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0x33000000))
+                        .background(Color(0x38000000))
+                        .border(0.6.dp, Color(0x2EFFFFFF), RoundedCornerShape(16.dp))
                         .clickable { onClose() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Text("返回", color = Color.White, fontSize = 14.sp)
+                    Text("返回", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
                 Spacer(Modifier.weight(1f))
-                Text(target.provider, color = Color(0xB8FFFFFF), fontSize = 12.sp)
+                PlatformTag(target.provider)
             }
 
             if (isWideScreen && target is DetailRouteTarget.ArtistTarget) {
-                // 宽屏双栏歌手详情页
+                // 宽屏双栏歌手页（1:1 对齐鸿蒙截图 4）
                 Row(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
                             .width(300.dp)
                             .fillMaxHeight()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 24.dp, vertical = 12.dp),
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        AsyncImage(
-                            model = headerCover,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(200.dp).clip(RoundedCornerShape(24.dp)).background(palette.surfaceElevated)
+                        CodaAsyncCover(
+                            url = headerCover,
+                            cornerRadius = 24.dp,
+                            modifier = Modifier
+                                .size(204.dp)
+                                .shadow(24.dp, RoundedCornerShape(24.dp), ambientColor = Color.Black, spotColor = Color.Black)
                         )
-                        Text(headerTitle, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(headerTitle, color = palette.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text("${platformDisplayLabel(target.provider)} · ${songs.size} 首热门歌曲", color = palette.textSecondary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { if (visibleSongs.isNotEmpty()) runtime.player.playQueue(visibleSongs, 0) },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
+                                shape = RoundedCornerShape(18.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                Text(" 播放热门", fontSize = 13.sp)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(palette.surfaceElevated)
+                                    .border(0.6.dp, palette.hairlineStrong, RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        if (visibleSongs.isNotEmpty()) runtime.player.playQueue(visibleSongs, Random.nextInt(visibleSongs.size))
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) { Icon(Icons.Rounded.Shuffle, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp)) }
+                        }
                         if (headerSubtitle.isNotBlank()) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0x1FFFFFFF))
+                                    .background(palette.surfaceBg.copy(alpha = 0.85f))
+                                    .border(0.5.dp, palette.hairline, RoundedCornerShape(14.dp))
                                     .clickable { showBioDialog = true }
                                     .padding(12.dp)
                             ) {
-                                Text(headerSubtitle, color = Color(0xFFD0D0DC), fontSize = 12.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                Text(headerSubtitle, color = palette.textSecondary, fontSize = 12.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                                 if (headerSubtitle.length > 48) {
                                     Text("查看完整简介 ›", color = palette.accent, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                                 }
                             }
                         }
                     }
+
                     Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(
-                                onClick = { if (visibleSongs.isNotEmpty()) runtime.player.playQueue(visibleSongs, 0) },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
-                                shape = RoundedCornerShape(17.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp),
-                                modifier = Modifier.height(34.dp)
-                            ) { Text("播放热门 (${visibleSongs.size})", fontSize = 12.sp) }
+                            Text("热门歌曲 (${visibleSongs.size})", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.weight(1f))
                             CodaSearchBar(
                                 text = filterText,
                                 placeholder = "筛选热门歌曲",
                                 barHeight = 34.dp,
-                                darkOverlay = true,
                                 onTextChange = { filterText = it },
                                 modifier = Modifier.width(200.dp)
                             )
@@ -261,11 +281,13 @@ fun DetailScreen(
                         } else {
                             LazyColumn(
                                 contentPadding = PaddingValues(bottom = (bottomInsetDp + 120).dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 itemsIndexed(visibleSongs, key = { i, s -> "${s.stableKey}:$i" }) { idx, song ->
-                                    SongRowItem(
+                                    CodaSongRow(
                                         song = song,
+                                        indexNumber = idx + 1,
+                                        isCurrentPlaying = song.stableKey == currentKey,
                                         liked = likedSongs.any { it.stableKey == song.stableKey },
                                         onClick = { runtime.player.playQueue(visibleSongs, idx) },
                                         onToggleLike = { runtime.toggleLike(song) },
@@ -280,18 +302,19 @@ fun DetailScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = (bottomInsetDp + 120).dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     item {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(
-                                model = headerCover,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(104.dp).clip(RoundedCornerShape(16.dp)).background(palette.surfaceElevated)
+                            CodaAsyncCover(
+                                url = headerCover,
+                                cornerRadius = 18.dp,
+                                modifier = Modifier
+                                    .size(114.dp)
+                                    .shadow(20.dp, RoundedCornerShape(18.dp), ambientColor = Color.Black, spotColor = Color.Black)
                             )
                             Spacer(Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -299,30 +322,31 @@ fun DetailScreen(
                                 if (headerSubtitle.isNotBlank()) {
                                     Text(
                                         headerSubtitle,
-                                        color = Color(0xFFB8B8C8),
+                                        color = Color(0xCCFFFFFF),
                                         fontSize = 12.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.clickable { showBioDialog = true }
                                     )
                                 }
+                                Text("${songs.size} 首曲目", color = Color(0xAAFFFFFF), fontSize = 11.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = { if (visibleSongs.isNotEmpty()) runtime.player.playQueue(visibleSongs, 0) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
                                         shape = RoundedCornerShape(17.dp),
                                         contentPadding = PaddingValues(horizontal = 14.dp),
                                         modifier = Modifier.height(34.dp)
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
-                                        Text(" 播放全部", fontSize = 12.sp)
+                                        Text(" 播放全部", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                     }
                                     Box(
                                         modifier = Modifier
                                             .height(34.dp)
                                             .clip(RoundedCornerShape(17.dp))
-                                            .background(Color(0x24FFFFFF))
-                                            .border(0.5.dp, Color(0x33FFFFFF), RoundedCornerShape(17.dp))
+                                            .background(Color(0x28FFFFFF))
+                                            .border(0.6.dp, Color(0x38FFFFFF), RoundedCornerShape(17.dp))
                                             .clickable {
                                                 if (visibleSongs.isNotEmpty()) {
                                                     runtime.player.playQueue(visibleSongs, Random.nextInt(visibleSongs.size))
@@ -344,7 +368,6 @@ fun DetailScreen(
                                 text = filterText,
                                 placeholder = "在当前列表中筛选歌曲 / 歌手",
                                 barHeight = 34.dp,
-                                darkOverlay = true,
                                 onTextChange = { filterText = it },
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
                             )
@@ -353,14 +376,16 @@ fun DetailScreen(
 
                     if (loading) {
                         item {
-                            Box(modifier = Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = palette.accent)
                             }
                         }
                     } else {
                         itemsIndexed(visibleSongs, key = { i, s -> "${s.stableKey}:$i" }) { idx, song ->
-                            SongRowItem(
+                            CodaSongRow(
                                 song = song,
+                                indexNumber = idx + 1,
+                                isCurrentPlaying = song.stableKey == currentKey,
                                 liked = likedSongs.any { it.stableKey == song.stableKey },
                                 onClick = { runtime.player.playQueue(visibleSongs, idx) },
                                 onToggleLike = { runtime.toggleLike(song) },

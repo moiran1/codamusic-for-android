@@ -150,17 +150,24 @@ enum class NavLayoutMode(val label: String) {
     }
 }
 
-enum class AppThemeId(val displayName: String) {
-    CORAL("珊瑚玫红"),
-    OCEAN("深海极蓝"),
-    AMETHYST("紫晶暗夜"),
-    EMERALD("翡翠微光"),
-    AMBER("琥珀流金"),
-    ROSE("玫瑰流霜");
+enum class AppThemeId(val displayName: String, val description: String = "") {
+    CORAL("珊瑚玫红", "经典 Apple Music 质感"),
+    MONO("极简纯白", "高对比黑白冷淡风"),
+    GLACIER("冰川霓蓝", "通透赛博现代蓝"),
+    VIOLET("星夜紫韵", "柔和梦幻电音紫"),
+    EMERALD("翡翠微光", "自然静谧翠绿"),
+    DAYLIGHT("晴空浅白", "通透日间浅色玻璃");
 
     companion object {
-        fun fromRaw(raw: String?): AppThemeId =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CORAL
+        fun fromRaw(raw: String?): AppThemeId = when (raw?.trim()?.uppercase()) {
+            "MONO" -> MONO
+            "GLACIER", "OCEAN" -> GLACIER
+            "VIOLET", "AMETHYST" -> VIOLET
+            "EMERALD" -> EMERALD
+            "DAYLIGHT" -> DAYLIGHT
+            "CORAL", "AMBER", "ROSE" -> CORAL
+            else -> entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CORAL
+        }
     }
 }
 

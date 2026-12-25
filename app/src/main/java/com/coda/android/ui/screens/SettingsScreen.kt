@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -37,8 +38,6 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -67,8 +66,10 @@ import com.coda.android.core.model.NavLayoutMode
 import com.coda.android.core.plugins.PluginSourceIndexItem
 import com.coda.android.core.plugins.extractUrlsFromMultilineText
 import com.coda.android.ui.components.CenteredModalContainer
+import com.coda.android.ui.components.CodaInputBox
 import com.coda.android.ui.components.LogsModal
 import com.coda.android.ui.theme.LocalCodaPalette
+import com.coda.android.ui.theme.paletteFor
 import kotlinx.coroutines.launch
 
 @Composable
@@ -184,7 +185,7 @@ fun SettingsScreen(
     val activePlatforms = remember(pluginVersion) { runtime.pluginManager.getEnabledPlatforms() }
 
     Box(modifier = Modifier.fillMaxSize().background(palette.canvasBg)) {
-        // 底层：设置主页常驻
+        // 底层：设置主页常驻（1:1 对齐鸿蒙截图 1）
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             Text(
                 "设置与插件",
@@ -194,14 +195,14 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
             )
             Text(
-                "已激活 ${activePlatforms.size} 个平台 · 插件 ${installedPlugins.size} · 洛雪音源 ${lxScripts.size}",
+                "运行状态：已激活 ${activePlatforms.size} 个平台 · 插件 ${installedPlugins.size} · 洛雪音源 ${lxScripts.size}",
                 color = palette.textSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
             )
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = (bottomInsetDp + 120).dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = (bottomInsetDp + 120).dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
@@ -229,7 +230,7 @@ fun SettingsScreen(
                         "Coda Music for Android · v${BuildConfig.VERSION_NAME} · AGPL-3.0",
                         color = palette.textMuted,
                         fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 12.dp)
+                        modifier = Modifier.padding(top = 12.dp, start = 4.dp)
                     )
                 }
             }
@@ -274,16 +275,19 @@ fun SettingsScreen(
                     when (activeMenu) {
                         "playback" -> {
                             item {
-                                SettingsSectionCard("主题配色") {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        AppThemeId.entries.take(3).forEach { id ->
-                                            ChoiceChip(id.displayName, themeId == id, Modifier.weight(1f)) { runtime.setTheme(id) }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        AppThemeId.entries.drop(3).forEach { id ->
-                                            ChoiceChip(id.displayName, themeId == id, Modifier.weight(1f)) { runtime.setTheme(id) }
+                                SettingsSectionCard("主题配色（含日间浅色）") {
+                                    AppThemeId.entries.chunked(2).forEach { pair ->
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                                        ) {
+                                            pair.forEach { id ->
+                                                ThemeSwatchCard(
+                                                    id = id,
+                                                    selected = themeId == id,
+                                                    modifier = Modifier.weight(1f)
+                                                ) { runtime.setTheme(id) }
+                                            }
                                         }
                                     }
                                 }
@@ -325,10 +329,18 @@ fun SettingsScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text("${idx + 1}. ${id.label}", color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                            Text("上移", color = if (idx > 0) palette.accent else palette.textMuted, fontSize = 12.sp,
-                                                modifier = Modifier.clickable(enabled = idx > 0) { runtime.moveTab(idx, -1) }.padding(8.dp))
-                                            Text("下移", color = if (idx < navOrder.lastIndex) palette.accent else palette.textMuted, fontSize = 12.sp,
-                                                modifier = Modifier.clickable(enabled = idx < navOrder.lastIndex) { runtime.moveTab(idx, 1) }.padding(8.dp))
+                                            Text(
+                                                "上移",
+                                                color = if (idx > 0) palette.accent else palette.textMuted,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.clickable(enabled = idx > 0) { runtime.moveTab(idx, -1) }.padding(8.dp)
+                                            )
+                                            Text(
+                                                "下移",
+                                                color = if (idx < navOrder.lastIndex) palette.accent else palette.textMuted,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.clickable(enabled = idx < navOrder.lastIndex) { runtime.moveTab(idx, 1) }.padding(8.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -341,23 +353,15 @@ fun SettingsScreen(
                                     Button(
                                         onClick = { pluginFilePicker.launch(arrayOf("*/*")) },
                                         enabled = !busy,
-                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
-                                        shape = RoundedCornerShape(16.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
+                                        shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("选择本地 .codaplugin 文件", fontSize = 13.sp) }
                                     Spacer(Modifier.height(10.dp))
-                                    OutlinedTextField(
+                                    CodaInputBox(
                                         value = pluginUrl,
                                         onValueChange = { pluginUrl = it },
-                                        placeholder = { Text("或输入 .codaplugin 直链 URL", color = palette.textMuted, fontSize = 12.sp) },
-                                        singleLine = true,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedTextColor = palette.textPrimary,
-                                            unfocusedTextColor = palette.textPrimary,
-                                            focusedBorderColor = palette.accent,
-                                            unfocusedBorderColor = palette.hairlineStrong
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
+                                        placeholder = "或输入 .codaplugin 直链 URL"
                                     )
                                     Button(
                                         onClick = {
@@ -376,7 +380,7 @@ fun SettingsScreen(
                                         enabled = !busy,
                                         colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.accent),
                                         shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                                     ) { Text("从直链下载安装", fontSize = 12.sp) }
                                 }
                             }
@@ -386,8 +390,8 @@ fun SettingsScreen(
                                         Button(
                                             onClick = { lxFilePicker.launch(arrayOf("*/*")) },
                                             enabled = !busy,
-                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
-                                            shape = RoundedCornerShape(16.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
+                                            shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.weight(1f)
                                         ) { Text("本地文件", fontSize = 12.sp) }
                                         Button(
@@ -414,7 +418,7 @@ fun SettingsScreen(
                                             },
                                             enabled = !busy,
                                             colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.accent),
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.weight(1f)
                                         ) { Text("剪贴板导入", fontSize = 12.sp) }
                                     }
@@ -427,26 +431,20 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("粘贴脚本源码导入", fontSize = 12.sp) }
                                     Spacer(Modifier.height(10.dp))
-                                    OutlinedTextField(
+                                    CodaInputBox(
                                         value = lxUrlsText,
                                         onValueChange = { lxUrlsText = it },
-                                        placeholder = { Text("输入洛雪音源 .js 链接（支持多个，每行一个）", color = palette.textMuted, fontSize = 12.sp) },
+                                        placeholder = "输入洛雪音源 .js 链接（支持粘贴多个，每行一个）",
+                                        singleLine = false,
                                         minLines = 2,
-                                        maxLines = 4,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedTextColor = palette.textPrimary,
-                                            unfocusedTextColor = palette.textPrimary,
-                                            focusedBorderColor = palette.accent,
-                                            unfocusedBorderColor = palette.hairlineStrong
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
+                                        maxLines = 4
                                     )
                                     Button(
                                         onClick = { importLxUrls(extractUrlsFromMultilineText(lxUrlsText), clearInputOnSuccess = true) },
                                         enabled = !busy,
                                         colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.accent),
                                         shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                                     ) { Text("从 URL 批量导入", fontSize = 12.sp) }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
@@ -458,18 +456,10 @@ fun SettingsScreen(
                             }
                             item {
                                 SettingsSectionCard("从插件源索引安装") {
-                                    OutlinedTextField(
+                                    CodaInputBox(
                                         value = indexUrl,
                                         onValueChange = { indexUrl = it },
-                                        placeholder = { Text("输入索引 JSON 地址", color = palette.textMuted, fontSize = 12.sp) },
-                                        singleLine = true,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedTextColor = palette.textPrimary,
-                                            unfocusedTextColor = palette.textPrimary,
-                                            focusedBorderColor = palette.accent,
-                                            unfocusedBorderColor = palette.hairlineStrong
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
+                                        placeholder = "输入索引 JSON 地址"
                                     )
                                     Button(
                                         onClick = {
@@ -486,12 +476,12 @@ fun SettingsScreen(
                                             }
                                         },
                                         enabled = !busy,
-                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
                                         shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                                     ) { Text(if (busy && installingUrl.isEmpty()) "处理中..." else "拉取源列表", fontSize = 12.sp) }
                                     if (savedSources.isNotEmpty()) {
-                                        Spacer(Modifier.height(8.dp))
+                                        Spacer(Modifier.height(10.dp))
                                         Text("已保存的插件源", color = palette.textSecondary, fontSize = 11.sp)
                                         savedSources.forEach { savedUrl ->
                                             Row(
@@ -544,6 +534,7 @@ fun SettingsScreen(
                                                 if (isInstallingThis) "安装中..." else "安装",
                                                 color = if (busy) palette.textMuted else palette.accent,
                                                 fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
                                                 modifier = Modifier.clickable(enabled = !busy) {
                                                     scope.launch {
                                                         busy = true
@@ -570,8 +561,12 @@ fun SettingsScreen(
                                                 Text("${rec.manifest.name} v${rec.manifest.version}", color = palette.textPrimary, fontSize = 13.sp)
                                                 Text("平台：${rec.manifest.sources.joinToString { it.id }}", color = palette.textSecondary, fontSize = 11.sp)
                                             }
-                                            Text("卸载", color = palette.danger, fontSize = 12.sp,
-                                                modifier = Modifier.clickable { runtime.pluginManager.removePlugin(rec.manifest.id) }.padding(6.dp))
+                                            Text(
+                                                "卸载",
+                                                color = palette.danger,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.clickable { runtime.pluginManager.removePlugin(rec.manifest.id) }.padding(6.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -585,8 +580,12 @@ fun SettingsScreen(
                                                 Text("${rec.name} ${rec.version}", color = palette.textPrimary, fontSize = 13.sp)
                                                 Text(rec.author.ifBlank { "自定义音源" }, color = palette.textSecondary, fontSize = 11.sp)
                                             }
-                                            Text("删除", color = palette.danger, fontSize = 12.sp,
-                                                modifier = Modifier.clickable { runtime.pluginManager.removeLxScript(rec.id) }.padding(6.dp))
+                                            Text(
+                                                "删除",
+                                                color = palette.danger,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.clickable { runtime.pluginManager.removeLxScript(rec.id) }.padding(6.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -637,7 +636,7 @@ fun SettingsScreen(
                             "Coda Music for Android · v${BuildConfig.VERSION_NAME} · AGPL-3.0",
                             color = palette.textMuted,
                             fontSize = 11.sp,
-                            modifier = Modifier.padding(top = 8.dp)
+                            modifier = Modifier.padding(top = 8.dp, start = 4.dp)
                         )
                     }
                 }
@@ -657,19 +656,13 @@ fun SettingsScreen(
                 title = "粘贴洛雪音源源码",
                 onDismiss = { showLxPasteDialog = false }
             ) {
-                OutlinedTextField(
+                CodaInputBox(
                     value = lxPasteCode,
                     onValueChange = { lxPasteCode = it },
-                    placeholder = { Text("粘贴完整的洛雪 .js 音源脚本源码...", color = palette.textMuted, fontSize = 12.sp) },
+                    placeholder = "粘贴完整的洛雪 .js 音源脚本源码...",
+                    singleLine = false,
                     minLines = 6,
-                    maxLines = 12,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = palette.textPrimary,
-                        unfocusedTextColor = palette.textPrimary,
-                        focusedBorderColor = palette.accent,
-                        unfocusedBorderColor = palette.hairlineStrong
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                    maxLines = 12
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
@@ -701,7 +694,7 @@ fun SettingsScreen(
                             }
                         },
                         enabled = !busy,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     ) { Text("确认导入", fontSize = 12.sp) }
@@ -719,23 +712,71 @@ private fun SettingsMenuCard(icon: ImageVector, title: String, subtitle: String,
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(palette.surfaceBg)
-            .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+            .border(0.6.dp, palette.hairline, RoundedCornerShape(16.dp))
             .clickable { onClick() }
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(palette.accentSoft),
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(palette.accentSoft),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, null, tint = palette.accent, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = palette.textMuted)
+    }
+}
+
+@Composable
+private fun ThemeSwatchCard(
+    id: AppThemeId,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val palette = LocalCodaPalette.current
+    val target = paletteFor(id)
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) palette.accentSoft else palette.surfaceElevated)
+            .border(if (selected) 1.dp else 0.5.dp, if (selected) palette.accentBorder else palette.hairline, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(target.canvasBg)
+                .border(1.5.dp, target.accent, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(target.accent))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                id.displayName,
+                color = if (selected) palette.accent else palette.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+            Text(
+                id.description,
+                color = palette.textMuted,
+                fontSize = 9.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -745,10 +786,10 @@ private fun SettingsSectionCard(title: String, content: @Composable () -> Unit) 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(palette.surfaceBg)
-            .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
-            .padding(14.dp)
+            .border(0.6.dp, palette.hairline, RoundedCornerShape(18.dp))
+            .padding(16.dp)
     ) {
         Text(title, color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))

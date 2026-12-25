@@ -4,7 +4,9 @@ import com.coda.android.core.crypto.HostCrypto
 import com.coda.android.core.decryption.AudioContainer
 import com.coda.android.core.decryption.ContentDecryption
 import com.coda.android.core.decryption.QMCDecryptor
+import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.LyricsData
+import com.coda.android.ui.theme.paletteFor
 import com.coda.android.core.player.LyricClock
 import com.coda.android.core.player.LyricClockAnchor
 import com.coda.android.core.player.LyricParser
@@ -190,5 +192,16 @@ class CoreEngineTest {
             listOf("https://example.com/a.js", "http://example.com/b.js"),
             extractUrlsFromMultilineText(raw)
         )
+    }
+
+    @Test
+    fun appTheme_mapsLegacyIdsAndDaylightFlag() {
+        assertEquals(AppThemeId.GLACIER, AppThemeId.fromRaw("OCEAN"))
+        assertEquals(AppThemeId.VIOLET, AppThemeId.fromRaw("AMETHYST"))
+        assertEquals(AppThemeId.CORAL, AppThemeId.fromRaw("AMBER"))
+        assertEquals(AppThemeId.DAYLIGHT, AppThemeId.fromRaw("daylight"))
+        assertTrue(paletteFor(AppThemeId.DAYLIGHT).isLight)
+        assertFalse(paletteFor(AppThemeId.CORAL).isLight)
+        assertFalse(paletteFor(AppThemeId.MONO).isLight)
     }
 }

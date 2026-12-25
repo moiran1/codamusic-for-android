@@ -24,16 +24,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -44,7 +46,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,7 +56,10 @@ import com.coda.android.AppRuntime
 import com.coda.android.core.model.DetailRouteTarget
 import com.coda.android.core.model.Playlist
 import com.coda.android.ui.components.CenteredModalContainer
+import com.coda.android.ui.components.CodaAsyncCover
+import com.coda.android.ui.components.CodaInputBox
 import com.coda.android.ui.components.CodaSearchBar
+import com.coda.android.ui.components.CodaSongRow
 import com.coda.android.ui.theme.LocalCodaPalette
 
 @Composable
@@ -69,6 +76,8 @@ fun LibraryScreen(
     val history by runtime.playHistory.collectAsState()
     val stats by runtime.playStats.collectAsState()
     val animEnabled by runtime.transitionAnimEnabled.collectAsState()
+    val playerUi by runtime.player.uiState.collectAsState()
+    val currentKey = playerUi.currentSong?.stableKey
 
     var activeSection by remember { mutableStateOf("none") }
     var filterText by remember { mutableStateOf("") }
@@ -98,10 +107,12 @@ fun LibraryScreen(
                 Text(
                     "+ 新建歌单",
                     color = palette.accent,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(palette.surfaceElevated)
+                        .background(palette.accentSoft)
+                        .border(0.6.dp, palette.accentBorder, RoundedCornerShape(14.dp))
                         .clickable {
                             newPlName = ""
                             showCreateDialog = true
@@ -112,26 +123,30 @@ fun LibraryScreen(
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp).let {
-                    PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = (bottomInsetDp + 120).dp)
-                },
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = (bottomInsetDp + 120).dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 精致三宫格快捷入口（对齐鸿蒙 LibraryTab 图标卡片质感）
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        ShortcutTile("最近播放", "${history.size} 首", Modifier.weight(1f)) { setSection("history") }
-                        ShortcutTile("边播缓存", "${runtime.cacheManager.getCacheBytes() / (1024 * 1024)} MB", Modifier.weight(1f)) { setSection("cache") }
-                        ShortcutTile("听歌统计", "${stats.sumOf { it.playCount }} 次", Modifier.weight(1f)) { onOpenStats() }
+                        ShortcutTile(Icons.Rounded.History, "最近播放", "${history.size} 首", Modifier.weight(1f)) { setSection("history") }
+                        ShortcutTile(Icons.Rounded.Cached, "边播缓存", "${runtime.cacheManager.getCacheBytes() / (1024 * 1024)} MB", Modifier.weight(1f)) { setSection("cache") }
+                        ShortcutTile(Icons.Rounded.BarChart, "听歌统计", "${stats.sumOf { it.playCount }} 次", Modifier.weight(1f)) { onOpenStats() }
                     }
                 }
+
+                // 高质感「我喜欢的音乐（本地）」Hero 卡片
                 item {
-                    // 我喜欢的音乐（本地）
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.surfaceBg)
-                            .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(palette.accent.copy(alpha = 0.22f), palette.surfaceBg)
+                                )
+                            )
+                            .border(0.6.dp, palette.accentBorder, RoundedCornerShape(18.dp))
                             .clickable {
                                 onOpenDetail(
                                     DetailRouteTarget.LikedTarget(
@@ -147,45 +162,63 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
-                            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(12.dp)).background(palette.accent),
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.accent),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                            Icon(Icons.Rounded.Favorite, null, tint = palette.accentTextOn, modifier = Modifier.size(26.dp))
                         }
                         Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("我喜欢的音乐（本地）", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${likedSongs.size} 首曲目 · 点击查看列表", color = palette.textSecondary, fontSize = 12.sp)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("我喜欢的音乐（本地）", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("${likedSongs.size} 首跨平台红心收藏", color = palette.textSecondary, fontSize = 12.sp)
                         }
-                        Icon(
-                            Icons.Rounded.PlayArrow,
-                            null,
-                            tint = palette.textPrimary,
+                        Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(17.dp))
-                                .background(palette.surfaceElevated)
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent)
                                 .clickable {
                                     if (likedSongs.isNotEmpty()) runtime.player.playQueue(likedSongs, 0)
-                                }
-                                .padding(6.dp)
-                        )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, null, tint = palette.accentTextOn, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
+
                 item {
-                    Text("本地歌单 (${localPlaylists.size})", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                        Text("本地歌单", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(8.dp))
+                        Text("${localPlaylists.size}", color = palette.textMuted, fontSize = 13.sp)
+                    }
                 }
                 if (localPlaylists.isEmpty()) {
                     item {
-                        Text("暂无本地歌单，点击右上角「+ 新建歌单」创建", color = palette.textSecondary, fontSize = 13.sp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.surfaceBg)
+                                .border(0.5.dp, palette.hairline, RoundedCornerShape(16.dp))
+                                .padding(vertical = 26.dp, horizontal = 18.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("暂无本地歌单，点击右上角「+ 新建歌单」创建", color = palette.textSecondary, fontSize = 13.sp)
+                        }
                     }
                 } else {
                     items(localPlaylists, key = { it.id }) { pl ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(15.dp))
                                 .background(palette.surfaceBg)
+                                .border(0.5.dp, palette.hairline, RoundedCornerShape(15.dp))
                                 .clickable {
                                     onOpenDetail(
                                         DetailRouteTarget.PlaylistTarget(
@@ -202,10 +235,16 @@ fun LibraryScreen(
                                         )
                                     )
                                 }
-                                .padding(14.dp),
+                                .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            CodaAsyncCover(
+                                url = pl.songs.firstOrNull()?.coverUrl,
+                                cornerRadius = 11.dp,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(pl.title, color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text("${pl.songs.size} 首 · 本地歌单", color = palette.textSecondary, fontSize = 12.sp)
                             }
@@ -213,7 +252,7 @@ fun LibraryScreen(
                                 "删除",
                                 color = palette.danger,
                                 fontSize = 12.sp,
-                                modifier = Modifier.clickable { runtime.deleteLocalPlaylist(pl.id) }.padding(6.dp)
+                                modifier = Modifier.clickable { runtime.deleteLocalPlaylist(pl.id) }.padding(8.dp)
                             )
                         }
                     }
@@ -221,7 +260,7 @@ fun LibraryScreen(
             }
         }
 
-        // 上层：100% 不透明二级子页叠层（工具栏与统一搜索框固定顶部，绝不飘到中间）
+        // 上层：100% 不透明二级子页叠层
         AnimatedVisibility(
             visible = activeSection != "none",
             enter = if (animEnabled) slideInHorizontally(tween(220)) { it } else slideInHorizontally(tween(0)) { 0 },
@@ -280,7 +319,7 @@ fun LibraryScreen(
                         if (filtered.isNotEmpty()) {
                             Button(
                                 onClick = { runtime.player.playQueue(filtered.map { it.song }, 0) },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
                                 shape = RoundedCornerShape(17.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp),
                                 modifier = Modifier.height(34.dp)
@@ -297,11 +336,12 @@ fun LibraryScreen(
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 8.dp, bottom = (bottomInsetDp + 120).dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         itemsIndexed(filtered, key = { i, h -> "${h.song.stableKey}:$i" }) { idx, entry ->
-                            SongRowItem(
+                            CodaSongRow(
                                 song = entry.song,
+                                isCurrentPlaying = entry.song.stableKey == currentKey,
                                 liked = likedSongs.any { it.stableKey == entry.song.stableKey },
                                 onClick = { runtime.player.playQueue(filtered.map { it.song }, idx) },
                                 onToggleLike = { runtime.toggleLike(entry.song) },
@@ -311,20 +351,32 @@ fun LibraryScreen(
                     }
                 } else {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.surfaceBg)
+                            .border(0.6.dp, palette.hairline, RoundedCornerShape(18.dp))
+                            .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            "Media3 真·边播边缓已开启：同一条网络流边播边落盘，不消耗双倍流量，拖动进度秒开。",
+                            "Media3 真·边播边缓已开启",
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "同一条网络流边播边落盘，不消耗双倍流量，随机拖动进度秒开。",
                             color = palette.textSecondary,
                             fontSize = 13.sp,
                             lineHeight = 20.sp
                         )
                         Text(
                             "当前缓存占用：${runtime.cacheManager.getCacheBytes() / (1024 * 1024)} MB / 上限 ${runtime.cacheManager.getMaxLimitMb()} MB",
-                            color = palette.textPrimary,
+                            color = palette.accent,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.SemiBold
                         )
                         Button(
                             onClick = {
@@ -333,7 +385,8 @@ fun LibraryScreen(
                                 setSection("none")
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceElevated, contentColor = palette.textPrimary),
-                            shape = RoundedCornerShape(16.dp)
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) { Text("清理全部播放缓存") }
                     }
                 }
@@ -342,18 +395,10 @@ fun LibraryScreen(
 
         if (showCreateDialog) {
             CenteredModalContainer(title = "新建本地歌单", onDismiss = { showCreateDialog = false }) {
-                OutlinedTextField(
+                CodaInputBox(
                     value = newPlName,
                     onValueChange = { newPlName = it },
-                    placeholder = { Text("输入歌单名称", color = palette.textMuted) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = palette.textPrimary,
-                        unfocusedTextColor = palette.textPrimary,
-                        focusedBorderColor = palette.accent,
-                        unfocusedBorderColor = palette.hairlineStrong
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = "输入歌单名称"
                 )
                 Button(
                     onClick = {
@@ -363,28 +408,45 @@ fun LibraryScreen(
                             runtime.showToast("已创建本地歌单")
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
-                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("创建") }
+                ) { Text("创建", fontWeight = FontWeight.Medium) }
             }
         }
     }
 }
 
 @Composable
-private fun ShortcutTile(title: String, subtitle: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ShortcutTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     val palette = LocalCodaPalette.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(palette.surfaceBg)
-            .border(0.5.dp, palette.hairline, RoundedCornerShape(14.dp))
+            .border(0.6.dp, palette.hairline, RoundedCornerShape(16.dp))
             .clickable { onClick() }
-            .padding(12.dp)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(3.dp))
-        Text(subtitle, color = palette.textSecondary, fontSize = 11.sp)
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(palette.accentSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = palette.textSecondary, fontSize = 11.sp)
+        }
     }
 }

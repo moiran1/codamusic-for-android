@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -30,12 +29,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.coda.android.core.model.PlaybackStatus
 import com.coda.android.core.player.PlayerProgressState
 import com.coda.android.core.player.PlayerUiState
@@ -43,7 +40,8 @@ import com.coda.android.ui.theme.LocalCodaPalette
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * 独立底部迷你播放条：单独订阅高频 `progressState`，绝不触发主壳全屏重组。
+ * 独立底部迷你播放条（1:1 对齐鸿蒙 v0.8.4 + 深浅主题适配）：
+ * 单独订阅高频 `progressState`，绝不触发主壳全屏重组。
  * 底部 2dp 进度条水平内缩 26dp 对齐 30dp 圆角胶囊底边，严禁溢出圆角。
  */
 @Composable
@@ -62,56 +60,47 @@ fun MiniPlayerBar(
         (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
     val shape = RoundedCornerShape(30.dp)
+    val ctrlBg = if (palette.isLight) Color(0x12000000) else Color(0x20FFFFFF)
+    val trackBg = if (palette.isLight) Color(0x18000000) else Color(0x22FFFFFF)
 
     Box(
         modifier = modifier
             .height(60.dp)
-            .shadow(16.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+            .shadow(
+                elevation = if (palette.isLight) 12.dp else 18.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (palette.isLight) 0.14f else 0.7f),
+                spotColor = Color.Black.copy(alpha = if (palette.isLight) 0.16f else 0.8f)
+            )
             .clip(shape)
-            .background(Color(0xE0181823))
-            .border(0.6.dp, Color(0x2BFFFFFF), shape)
+            .background(palette.glassBg)
+            .border(0.7.dp, palette.hairlineStrong, shape)
             .clickable { onExpand() }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(60.dp)
-                .padding(horizontal = 10.dp),
+                .padding(start = 10.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (song?.coverUrl != null) {
-                AsyncImage(
-                    model = song.coverUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF252532))
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF252532)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.MusicNote, null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                }
-            }
+            CodaAsyncCover(
+                url = song?.coverUrl,
+                cornerRadius = 11.dp,
+                modifier = Modifier.size(42.dp)
+            )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = song?.title ?: "未在播放",
                     color = palette.textPrimary,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = song?.artistText?.ifBlank { song.provider } ?: "Coda · 点击展开播放页",
+                    text = song?.artistText?.ifBlank { platformDisplayLabel(song.provider) } ?: "Coda · 点击展开播放页",
                     color = palette.textSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -123,17 +112,17 @@ fun MiniPlayerBar(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color(0x20FFFFFF))
+                    .background(ctrlBg)
                     .clickable { onTogglePlay() },
                 contentAlignment = Alignment.Center
             ) {
                 if (uiState.status == PlaybackStatus.LOADING) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    CircularProgressIndicator(color = palette.textPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                 } else {
                     Icon(
                         imageVector = if (uiState.status == PlaybackStatus.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = palette.textPrimary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -146,7 +135,7 @@ fun MiniPlayerBar(
                     .clickable { onNext() },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.SkipNext, null, tint = Color(0xDDFFFFFF), modifier = Modifier.size(21.dp))
+                Icon(Icons.Rounded.SkipNext, null, tint = palette.textPrimary.copy(alpha = 0.88f), modifier = Modifier.size(21.dp))
             }
         }
 
@@ -158,7 +147,7 @@ fun MiniPlayerBar(
                     .padding(horizontal = 26.dp, vertical = 1.dp)
                     .height(2.dp)
                     .clip(RoundedCornerShape(1.dp))
-                    .background(Color(0x20FFFFFF))
+                    .background(trackBg)
             ) {
                 Box(
                     modifier = Modifier
