@@ -366,8 +366,16 @@ class PluginRuntime(
         val url = opts.optString("url")
         val title = opts.optString("title", manifest.name)
         val domains = readStringOrList(opts, "cookieDomains")
-        val finishCookies = readStringOrList(opts, "finishCookies", "targetCookies")
-        val finishPrefixes = readStringOrList(opts, "finishUrlPrefixes", "finishUrlPrefix", "closeOnUrlContains")
+        val finishCookies = readStringOrList(opts, "finishCookies", "targetCookies").toMutableList()
+        val finishPrefixes = readStringOrList(opts, "finishUrlPrefixes", "finishUrlPrefix", "closeOnUrlContains").toMutableList()
+        var finishButton = opts.optString("finishButton").takeIf(String::isNotBlank)
+        opts.optJSONObject("finish")?.let { finish ->
+            finishCookies.addAll(readStringOrList(finish, "cookie", "cookies"))
+            finishPrefixes.addAll(readStringOrList(finish, "urlPrefix", "urlPrefixes"))
+            if (finishButton == null) {
+                finishButton = finish.optString("button").takeIf(String::isNotBlank)
+            }
+        }
         val ua = opts.optString("userAgent").takeIf(String::isNotBlank)
 
         onOpenWebSession(
@@ -375,8 +383,9 @@ class PluginRuntime(
                 title = title,
                 url = url,
                 cookieDomains = domains,
-                finishCookies = finishCookies,
-                finishUrlPrefixes = finishPrefixes,
+                finishCookies = finishCookies.distinct(),
+                finishUrlPrefixes = finishPrefixes.distinct(),
+                finishButton = finishButton,
                 userAgent = ua
             ) { cookies, finalUrl, cancelled ->
                 if (cancelled) {

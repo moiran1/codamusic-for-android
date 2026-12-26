@@ -295,6 +295,7 @@ class PlayerController(
 
     private fun syncProgressNow() {
         val p = exoPlayer ?: return
+        if (_uiState.value.status == PlaybackStatus.LOADING) return
         val now = System.currentTimeMillis()
         val pos = p.currentPosition.coerceAtLeast(0L)
         val dur = p.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
@@ -665,7 +666,9 @@ class PlayerController(
             }
         }
         val fresh = pluginManager.resolveAudio(song, quality, skipLabels, sourceMode)
-        resolvedCache[key] = CachedResolvedStream(fresh, System.currentTimeMillis())
+        if (!fresh.isTrial) {
+            resolvedCache[key] = CachedResolvedStream(fresh, System.currentTimeMillis())
+        }
         return fresh
     }
 
@@ -709,6 +712,9 @@ class PlayerController(
         cacheManager.cancelActivePrefetch()
         if (resetFailed) {
             failedLabels.clear()
+            // 切歌瞬间立即停掉旧曲播放，阻断进度条残留上一首位置
+            exoPlayer?.pause()
+            exoPlayer?.stop()
             val cachedLyrics = pluginManager.getCachedLyrics(song)
             _uiState.update {
                 it.copy(

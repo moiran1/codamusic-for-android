@@ -122,8 +122,18 @@ fun scoreCandidateMatch(reference: Song, candidate: Song): Int {
     if (candidate.id == reference.id && candidate.provider == reference.provider) {
         score += 10
     }
+    if (AudioStreamValidator.isVersionMismatch(reference.title, candidate.title)) {
+        score -= 65
+    }
     return score
 }
+
+fun selectBestCrossPlatformMatch(reference: Song, candidates: List<Song>, minScore: Int = 85): Song? =
+    candidates
+        .map { it to scoreCandidateMatch(reference, it) }
+        .filter { it.second >= minScore }
+        .maxByOrNull { it.second }
+        ?.first
 
 fun shouldPreservePositionOnSwitch(reference: Song, candidate: Song): Boolean {
     val refStem = stripTitleSuffix(reference.title)

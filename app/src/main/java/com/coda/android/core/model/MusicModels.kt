@@ -408,6 +408,7 @@ data class WebSessionRequest(
     val cookieDomains: List<String> = emptyList(),
     val finishCookies: List<String> = emptyList(),
     val finishUrlPrefixes: List<String> = emptyList(),
+    val finishButton: String? = null,
     val userAgent: String? = null,
     val onDone: (cookies: List<Triple<String, String, String>>, finalUrl: String, cancelled: Boolean) -> Unit
 )

@@ -22,7 +22,15 @@ import com.coda.android.core.model.PlayMode
 import com.coda.android.core.model.Song
 import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.model.TimedLyricLine
+import com.coda.android.core.model.AudioQuality
+import com.coda.android.core.player.AudioStreamValidator
+import com.coda.android.core.player.SourceHealthTracker
+import com.coda.android.core.player.selectBestCrossPlatformMatch
 import com.coda.android.core.player.SwitchCandidate
+import com.coda.android.core.model.AudioQuality
+import com.coda.android.core.player.AudioStreamValidator
+import com.coda.android.core.player.SourceHealthTracker
+import com.coda.android.core.player.selectBestCrossPlatformMatch
 import com.coda.android.core.player.SwitchCandidateKind
 import com.coda.android.core.player.buildSmartRecommendations
 import com.coda.android.core.player.scoreCandidateMatch
@@ -387,5 +395,44 @@ class CoreEngineTest {
         val lxStatus = LxRuntimeStatusInfo("lx1", RuntimeRunState.INITIALIZING)
         assertEquals(RuntimeRunState.INITIALIZING, lxStatus.state)
         assertEquals(null, lxStatus.lastResolveOk)
+    }
+
+    @Test
+    fun unifiedAudioStreamValidator_andVersionMismatch() {
+        assertTrue(AudioStreamValidator.evaluateMetadata("https://a.com/x.mp3", true, 240_000L, 320_000, 5_000_000L, 240_000L).isTrialOrIncomplete)
+        assertTrue(AudioStreamValidator.evaluateMetadata("https://a.com/trial/x.mp3", false, 240_000L, 320_000, 5_000_000L, 240_000L).isTrialOrIncomplete)
+        assertTrue(AudioStreamValidator.evaluateMetadata("https://a.com/x.mp3", false, 30_000L, 128_000, 480_000L, 240_000L).isTrialOrIncomplete)
+        assertTrue(AudioStreamValidator.evaluateMetadata("https://a.com/x.mp3", false, 240_000L, 64_000, 1_900_000L, 240_000L).isTrialOrIncomplete)
+        assertTrue(AudioStreamValidator.evaluateMetadata("https://a.com/x.mp3", false, 240_000L, 320_000, 250_000L, 240_000L).isTrialOrIncomplete)
+        assertFalse(AudioStreamValidator.evaluateMetadata("https://a.com/x.flac", false, 240_000L, 900_000, 25_000_000L, 240_000L).isTrialOrIncomplete)
+        assertTrue(AudioStreamValidator.evaluateActualDuration(30_000L, 210_000L))
+        assertFalse(AudioStreamValidator.evaluateActualDuration(205_000L, 210_000L))
+        assertTrue(AudioStreamValidator.isVersionMismatch("晴天", "晴天 (DJ版)"))
+        assertFalse(AudioStreamValidator.isVersionMismatch("晴天 (Live)", "晴天 (Live)"))
+        assertEquals(listOf("flac", "320k", "128k"), AudioStreamValidator.qualityFallbackChainForLx(AudioQuality.LOSSLESS))
+
+        val orig = Song(id = "1", provider = "netease", title = "晴天", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 269_000L)
+        val dj = Song(id = "2", provider = "qq", title = "晴天 (DJ Remix)", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 269_000L)
+        val good = Song(id = "3", provider = "qq", title = "晴天", artists = listOf(ArtistCredit(name = "周杰伦")), durationMs = 269_500L)
+        assertTrue(scoreCandidateMatch(orig, good) > scoreCandidateMatch(orig, dj))
+        assertEquals("3", selectBestCrossPlatformMatch(orig, listOf(dj, good))?.id)
+    }
+
+    @Test
+    fun sourceHealthTracker_cooldownAndRanking() {
+        val tracker = SourceHealthTracker()
+        tracker.recordFailure("lx:bad", 1_000L)
+        assertFalse(tracker.isInCooldown("lx:bad", 1_500L))
+        tracker.recordFailure("lx:bad", 2_000L)
+        assertTrue(tracker.isInCooldown("lx:bad", 3_000L))
+        assertFalse(tracker.isInCooldown("lx:bad", 2_000L + SourceHealthTracker.COOLDOWN_DURATION_MS + 1L))
+        tracker.recordSuccess("lx:fast", 150L, 3_000L)
+        tracker.recordSuccess("lx:slow", 1_800L, 3_000L)
+        assertEquals(listOf("lx:fast", "lx:slow", "lx:bad"), tracker.rankSources(listOf("lx:bad", "lx:slow", "lx:fast"), 3_500L))
+        tracker.recordSuccess("lx:bad", 200L, 4_000L)
+        assertFalse(tracker.isInCooldown("lx:bad", 4_100L))
+        tracker.recordTrackFailure("wy:1", "official:qq", 10_000L)
+        assertTrue(tracker.hasRecentTrackFailure("wy:1", "official:qq", 20_000L))
+        assertFalse(tracker.hasRecentTrackFailure("wy:1", "official:qq", 10_000L + SourceHealthTracker.TRACK_FAILURE_TTL_MS + 1L))
     }
 }

@@ -200,24 +200,41 @@ fun LoginModal(
                 qrBitmap = decodeOrGenerateQr(qr.imageBase64, qr.url)
                 statusText = qr.prompt.ifBlank { "请使用对应 App 扫码确认登录" }
                 pollJob = scope.launch {
+                    var consecutiveErrors = 0
                     while (qrKey.isNotBlank()) {
                         delay(2500L)
                         runCatching { p.checkLogin(qrKey) }.onSuccess { check ->
-                            when (check.status) {
-                                "confirmed" -> if (check.credentials != null) {
+                            val st = check.status.lowercase()
+                            when (st) {
+                                "confirmed", "authorized", "success" -> if (!check.credentials.isNullOrEmpty()) {
                                     stopPolling()
                                     statusText = "登录已确认，正在保存账号..."
                                     saveSession(p, check.credentials, check.nickname)
                                 }
-                                "scanned" -> statusText = "已扫码，请在手机上点击确认"
+                                "scanned" -> {
+                                    consecutiveErrors = 0
+                                    statusText = "已扫码，请在手机上点击确认"
+                                }
+                                "waiting" -> {
+                                    consecutiveErrors = 0
+                                }
                                 "expired" -> {
                                     stopPolling()
                                     statusText = "二维码已过期，请重新生成"
                                 }
-                                "error" -> {
-                                    stopPolling()
-                                    statusText = check.message ?: "登录出错"
+                                else -> {
+                                    consecutiveErrors += 1
+                                    if (consecutiveErrors >= 15) {
+                                        stopPolling()
+                                        statusText = check.message ?: "轮询失败次数过多，请重新生成"
+                                    }
                                 }
+                            }
+                        }.onFailure {
+                            consecutiveErrors += 1
+                            if (consecutiveErrors >= 15) {
+                                stopPolling()
+                                statusText = "网络异常，请刷新二维码重试"
                             }
                         }
                     }

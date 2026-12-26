@@ -108,10 +108,10 @@ fun WebLoginDialog(
         }
     }
 
-    // 每 1.5s 轮询一次目标 Cookie（QQ/微信部分登录页只在 JS 写入 Cookie 不触发跳转）
+    // 每 500ms 轮询一次目标 Cookie（QQ/网易云部分登录页只在 JS 写入 Cookie 不触发跳转）
     LaunchedEffect(session.url) {
         while (!finished) {
-            delay(1500L)
+            delay(500L)
             if (session.finishCookies.isNotEmpty()) {
                 tryComplete(currentUrl)
             }
@@ -170,7 +170,7 @@ fun WebLoginDialog(
                     modifier = Modifier.size(22.dp).clickable { webViewRef?.reload() }.padding(2.dp)
                 )
                 Text(
-                    "完成",
+                    session.finishButton?.takeIf(String::isNotBlank) ?: "完成登录",
                     color = palette.accent,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,

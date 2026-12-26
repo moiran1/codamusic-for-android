@@ -13,9 +13,9 @@ on:
         default: false
         type: boolean
       release_tag:
-        description: "Release 标签（留空则使用 v0.1.0）"
+        description: "Release 标签（留空则使用 v0.4.3）"
         required: false
-        default: "v0.1.0"
+        default: "v0.4.3"
         type: string
       release_notes:
         description: "自定义 Release 说明（留空则自动从 CHANGELOG.md 提取）"

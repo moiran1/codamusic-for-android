@@ -28,7 +28,11 @@ data class ResolvedAudioStream(
     val url: String,
     val headers: Map<String, String>,
     val sourceLabel: String,
-    val quality: String = ""
+    val quality: String = "",
+    val isTrial: Boolean = false,
+    val durationMs: Long = 0L,
+    val bitrate: Int = 0,
+    val sizeBytes: Long = 0L
 )
 
 data class HomeFeedData(
@@ -536,11 +540,18 @@ class ScriptPlatform(
 
     suspend fun createQr(channel: String? = null): QrCreateResult {
         val args = if (!channel.isNullOrBlank()) JSONArray().put(channel) else JSONArray()
-        val obj = callObj("auth@1", "createQr", args) ?: throw IllegalStateException("未返回二维码数据")
+        val raw = runtime.invokeMember(sourceId, "auth@1", "createQr", args, timeoutMs = 20_000L).trim()
+        if (raw.isEmpty() || raw == "null") throw IllegalStateException("插件未返回有效二维码数据")
+        val obj = JSONObject(raw)
+        val url = obj.optString("url").ifBlank { obj.optString("qrUrl") }
+        val img = obj.optString("imageBase64").ifBlank { obj.optString("qrImage") }
+        if (url.isBlank() && img.isBlank()) {
+            throw IllegalStateException(obj.optString("message").ifBlank { "二维码内容为空" })
+        }
         return QrCreateResult(
             key = obj.optString("key"),
-            url = obj.optString("url"),
-            imageBase64 = obj.optString("imageBase64"),
+            url = url,
+            imageBase64 = img,
             prompt = obj.optString("prompt")
         )
     }
@@ -573,7 +584,7 @@ class ScriptPlatform(
             hasMember("auth@1", "login") -> "login"
             else -> throw IllegalStateException("不支持网页登录")
         }
-        val raw = runtime.invokeMember(sourceId, "auth@1", member, JSONArray(), timeoutMs = 120_000L).trim()
+        val raw = runtime.invokeMember(sourceId, "auth@1", member, JSONArray(), timeoutMs = 600_000L).trim()
         if (raw.isEmpty() || raw == "null") throw IllegalStateException("网页登录已取消")
         val obj = JSONObject(raw)
         val creds = obj.optJSONObject("credentials")?.let(::jsonObjToStringMap) ?: emptyMap()

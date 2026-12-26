@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -64,6 +65,7 @@ import com.coda.android.AppRuntime
 import com.coda.android.BuildConfig
 import com.coda.android.core.model.AppThemeId
 import com.coda.android.core.model.AudioQuality
+import com.coda.android.core.model.InstalledPluginRecord
 import com.coda.android.core.model.NavLayoutMode
 import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.plugins.PluginSourceIndexItem
@@ -71,6 +73,7 @@ import com.coda.android.core.plugins.PluginUpdateCandidate
 import com.coda.android.core.plugins.RuntimeRunState
 import com.coda.android.core.plugins.extractUrlsFromMultilineText
 import com.coda.android.core.plugins.formatLxPlatformsSummary
+import com.coda.android.core.plugins.isNewerVersion
 import com.coda.android.core.storage.CrashReporter
 import com.coda.android.ui.components.CenteredModalContainer
 import com.coda.android.ui.components.CodaAsyncCover
@@ -125,7 +128,9 @@ fun SettingsScreen(
     var updateCandidates by remember { mutableStateOf<List<PluginUpdateCandidate>>(emptyList()) }
     var checkingUpdates by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var installingUrl by remember { mutableStateOf("") }
+    var installingUrls by remember { mutableStateOf(setOf<String>()) }
+    var batchInstalling by remember { mutableStateOf(false) }
+    var batchProgressText by remember { mutableStateOf("") }
     var lastCrashReport by remember { mutableStateOf(CrashReporter.readLastCrash(context)) }
 
     fun readClipboardText(): String {
@@ -608,7 +613,7 @@ fun SettingsScreen(
                                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentTextOn),
                                             shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.weight(1f)
-                                        ) { Text(if (busy && installingUrl.isEmpty()) "处理中..." else "拉取源列表", fontSize = 12.sp) }
+                                        ) { Text(if (busy && installingUrls.isEmpty()) "处理中..." else "拉取源列表", fontSize = 12.sp) }
                                         Button(
                                             onClick = {
                                                 if (savedSources.isEmpty()) {
@@ -671,31 +676,111 @@ fun SettingsScreen(
                                             }
                                         }
                                     }
-                                    sourceItems.forEach { item ->
-                                        val isInstallingThis = installingUrl == item.url
-                                        Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("${item.name} ${item.version}", color = palette.textPrimary, fontSize = 13.sp)
-                                                Text(item.description, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (sourceItems.isNotEmpty()) {
+                                        val findInstalled: (PluginSourceIndexItem) -> InstalledPluginRecord? = { item ->
+                                            installedPlugins.firstOrNull { it.manifest.id == item.id }
+                                                ?: installedPlugins.firstOrNull {
+                                                    item.name.isNotBlank() && it.manifest.name.equals(item.name, ignoreCase = true)
+                                                }
+                                        }
+                                        val pendingItems = sourceItems.filter { item ->
+                                            val inst = findInstalled(item)
+                                            inst == null || isNewerVersion(inst.manifest.version, item.version)
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("源内共 ${sourceItems.size} 个插件", color = palette.textSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                            if (pendingItems.isNotEmpty() || batchInstalling) {
+                                                Text(
+                                                    if (batchInstalling) batchProgressText.ifBlank { "安装中..." } else "一键安装全部(${pendingItems.size})",
+                                                    color = if (batchInstalling) palette.textMuted else palette.accent,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.clickable(enabled = !batchInstalling) {
+                                                        scope.launch {
+                                                            batchInstalling = true
+                                                            var okCount = 0
+                                                            var failCount = 0
+                                                            val total = pendingItems.size
+                                                            batchProgressText = "正在安装 0/$total..."
+                                                            for ((idx, entry) in pendingItems.withIndex()) {
+                                                                installingUrls = installingUrls + entry.url
+                                                                batchProgressText = "正在安装 ${idx + 1}/$total..."
+                                                                runCatching {
+                                                                    runtime.pluginManager.installPluginFromUrl(entry.url)
+                                                                }.onSuccess { okCount += 1 }.onFailure { failCount += 1 }
+                                                                installingUrls = installingUrls - entry.url
+                                                            }
+                                                            batchInstalling = false
+                                                            batchProgressText = ""
+                                                            runtime.showToast("安装完成：成功 $okCount 个，失败 $failCount 个")
+                                                        }
+                                                    }.padding(horizontal = 6.dp, vertical = 4.dp)
+                                                )
                                             }
-                                            Text(
-                                                if (isInstallingThis) "安装中..." else "安装",
-                                                color = if (busy) palette.textMuted else palette.accent,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.clickable(enabled = !busy) {
-                                                    scope.launch {
-                                                        busy = true
-                                                        installingUrl = item.url
-                                                        runCatching {
-                                                            val rec = runtime.pluginManager.installPluginFromUrl(item.url)
-                                                            runtime.showToast("已安装：${rec.manifest.name}")
-                                                        }.onFailure { runtime.showToast("安装失败：${it.message}") }
-                                                        installingUrl = ""
-                                                        busy = false
+                                        }
+                                        sourceItems.forEach { item ->
+                                            val inst = findInstalled(item)
+                                            val hasUpdate = inst != null && isNewerVersion(inst.manifest.version, item.version)
+                                            val isInstallingThis = item.url in installingUrls
+                                            Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        Text("${item.name} ${item.version}", color = palette.textPrimary, fontSize = 13.sp)
+                                                        if (inst != null && !hasUpdate) {
+                                                            Text(
+                                                                "已安装 v${inst.manifest.version}",
+                                                                color = androidx.compose.ui.graphics.Color(0xFF34C759),
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(8.dp))
+                                                                    .background(androidx.compose.ui.graphics.Color(0x2234C759))
+                                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        } else if (inst != null && hasUpdate) {
+                                                            Text(
+                                                                "可更新 v${inst.manifest.version}",
+                                                                color = androidx.compose.ui.graphics.Color(0xFFFF9F0A),
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(8.dp))
+                                                                    .background(androidx.compose.ui.graphics.Color(0x22FF9F0A))
+                                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
                                                     }
-                                                }.padding(8.dp)
-                                            )
+                                                    Text(item.description, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                if (isInstallingThis) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.padding(horizontal = 12.dp).size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = palette.accent
+                                                    )
+                                                } else if (inst != null && !hasUpdate) {
+                                                    Text("已装", color = androidx.compose.ui.graphics.Color(0xFF34C759), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
+                                                } else {
+                                                    Text(
+                                                        if (hasUpdate) "更新" else "安装",
+                                                        color = if (hasUpdate) androidx.compose.ui.graphics.Color(0xFFFF9F0A) else palette.accent,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.clickable {
+                                                            if (item.url in installingUrls) return@clickable
+                                                            scope.launch {
+                                                                installingUrls = installingUrls + item.url
+                                                                runCatching {
+                                                                    val rec = runtime.pluginManager.installPluginFromUrl(item.url)
+                                                                    runtime.showToast("已安装：${rec.manifest.name}")
+                                                                }.onFailure { runtime.showToast("安装失败：${it.message}") }
+                                                                installingUrls = installingUrls - item.url
+                                                            }
+                                                        }.padding(8.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

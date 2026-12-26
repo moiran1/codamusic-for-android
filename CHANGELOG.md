@@ -2,6 +2,23 @@
 
 本文件记录 `codamusic-for-android` 的所有版本变更。GitHub Actions 发布 Release 时会自动提取对应 `## [vX.Y.Z]` 章节作为说明。
 
+## [v0.4.3] - 2026-12-26
+
+对齐 iOS Mune / HarmonyOS 三端统一最优 `QualityRace` 全源并发竞速匹配引擎，并补齐插件源一键安装/独立多转圈/已装标注、网页登录确认按钮与切歌进度瞬时归零：
+
+### 统一音源匹配与并发竞速引擎
+- **新增 `AudioStreamValidator.kt`**：完整对齐试听 URL / 短时长 / 低码率 / 小文件拦截、运行时时长校验、LX 音质降档链（`hires → flac24bit → flac → 320k → 128k`）与 DJ/Remix/Live/伴奏/翻唱等版本防误配；`SourceSwitcher.scoreCandidateMatch` 引入 `-65` 惩罚并导出 `selectBestCrossPlatformMatch`（阈值 ≥85）。
+- **新增 `SourceHealthTracker.kt`**：线程安全维护连续失败 2 次 3 分钟冷却熔断、EMA 耗时排序与 10 分钟单曲失败记忆。
+- **重构 `PluginManager.resolveAudio`**：升级为 Kotlin 协程全源并发竞速（`Channel` 首胜立刻取消其余协程，绝不吞掉 `CancellationException`）；已登录/未冷却非 VIP 原平台享 800ms 独占窗口后自动错峰并发；多 LX 脚本并发首胜 + 跨平台 LX 联动；试听片段仅垫底返回且 `PlayerController` 绝不缓存试听流。
+
+### 插件源、登录与播放体验
+- **插件源目录增强**（`SettingsScreen.kt`）：`installingUrls: Set<String>` 多任务独立转圈、顶部「一键安装全部（N 项）」批量安装、醒目绿色 `已安装 vX` / 橙色 `可更新 vX` 胶囊标注。
+- **登录与网页验证协议对齐**（`PluginRuntime.kt`、`WebLoginDialog.kt`、`ScriptPlatform.kt`、`LoginModal.kt`）：正确解析嵌套 `options.finish.{ cookie, urlPrefix, button }`，确认按钮优先显示 `finish.button`（缺省「完成登录」），Cookie 轮询提速至 500ms；`createQr` 透传错误、`webLogin` 超时放宽至 600s、`checkLogin` 兼容 `confirmed`/`authorized`/`success` 并容忍 15 次网络抖动。
+- **切歌进度条瞬时归零**（`PlayerController.kt`）：切歌入口立即 `pause()`/`stop()` 旧曲，`LOADING` 期不再覆写进度状态。
+
+### 测试
+- 在 `CoreEngineTest.kt` 新增 `AudioStreamValidator`、`SourceHealthTracker`、版本防误配评分与跨平台匹配单元测试。
+
 ## [v0.4.2] - 2026-12-25
 
 紧急修复 `v0.4.1` 并发冷启动导致首页与推荐无法加载的问题，并补齐鸿蒙同款居中图标、插件/音源运行状态指示与纯拖动排序。
