@@ -58,6 +58,7 @@ import com.coda.android.ui.components.CodaSearchBar
 import com.coda.android.ui.components.CodaSongRow
 import com.coda.android.ui.components.PlatformTag
 import com.coda.android.ui.theme.LocalCodaPalette
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -88,6 +89,8 @@ fun SearchScreen(
     var searching by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var pageOffset by remember { mutableIntStateOf(0) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var searchGen by remember { mutableIntStateOf(0) }
     var songs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var albums by remember { mutableStateOf<List<Album>>(emptyList()) }
@@ -150,7 +153,11 @@ fun SearchScreen(
         }
         if (append) loadingMore = true else searching = true
         val offset = if (append) pageOffset else 0
-        scope.launch {
+        if (!append) {
+            searchJob?.cancel()
+        }
+        val gen = ++searchGen
+        searchJob = scope.launch {
             val sem = Semaphore(4)
             if (!append) {
                 when (activeTab) {
@@ -169,7 +176,7 @@ fun SearchScreen(
                                 val res = withTimeoutOrNull(5_000L) {
                                     runCatching { p.searchSongs(q, 20, offset) }.getOrNull().orEmpty()
                                 }.orEmpty()
-                                if (res.isNotEmpty()) {
+                                if (gen == searchGen && res.isNotEmpty()) {
                                     songs = (songs + res).distinctBy { it.stableKey }
                                     searching = false
                                 }
@@ -178,7 +185,7 @@ fun SearchScreen(
                                 val res = withTimeoutOrNull(5_000L) {
                                     runCatching { p.searchPlaylists(q, 12, offset) }.getOrNull().orEmpty()
                                 }.orEmpty()
-                                if (res.isNotEmpty()) {
+                                if (gen == searchGen && res.isNotEmpty()) {
                                     playlists = (playlists + res).distinctBy { "${it.provider}:${it.id}" }
                                     searching = false
                                 }
@@ -187,7 +194,7 @@ fun SearchScreen(
                                 val res = withTimeoutOrNull(5_000L) {
                                     runCatching { p.searchAlbums(q, 12, offset) }.getOrNull().orEmpty()
                                 }.orEmpty()
-                                if (res.isNotEmpty()) {
+                                if (gen == searchGen && res.isNotEmpty()) {
                                     albums = (albums + res).distinctBy { "${it.provider}:${it.id}" }
                                     searching = false
                                 }
@@ -196,14 +203,14 @@ fun SearchScreen(
                                 val res = withTimeoutOrNull(5_000L) {
                                     runCatching { p.searchArtists(q, 12, offset) }.getOrNull().orEmpty()
                                 }.orEmpty()
-                                if (res.isNotEmpty()) {
+                                if (gen == searchGen && res.isNotEmpty()) {
                                     artists = (artists + res).distinctBy { "${it.provider}:${it.id}" }
                                     searching = false
                                 }
                             }
                         }
                     }
-                    if (pending.decrementAndGet() == 0) {
+                    if (gen == searchGen && pending.decrementAndGet() == 0) {
                         searching = false
                         loadingMore = false
                         pageOffset = offset + if (activeTab == 0) 20 else 12

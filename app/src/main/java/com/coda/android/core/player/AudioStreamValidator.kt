@@ -60,16 +60,22 @@ object AudioStreamValidator {
         if (trialUrlMarkers.any { lowerUrl.contains(it) }) {
             return StreamValidationResult(true, "URL 命中试听片段特征")
         }
-        if (durationMs > 0L && expectedDurationMs >= 60_000L) {
-            if (durationMs < (expectedDurationMs * 0.65).toLong()) {
-                return StreamValidationResult(true, "返回时长过短（${durationMs / 1000}s/${expectedDurationMs / 1000}s）")
+        val normalizedDurationMs = if (durationMs in 1L..999L && expectedDurationMs >= 30_000L) {
+            durationMs * 1_000L
+        } else {
+            durationMs
+        }
+        if (normalizedDurationMs > 0L && expectedDurationMs >= 60_000L) {
+            if (normalizedDurationMs < (expectedDurationMs * 0.65).toLong()) {
+                return StreamValidationResult(true, "返回时长过短（${normalizedDurationMs / 1000}s/${expectedDurationMs / 1000}s）")
             }
-            if (expectedDurationMs >= 75_000L && durationMs <= 46_000L) {
-                return StreamValidationResult(true, "返回时长疑似试听（${durationMs / 1000}s）")
+            if (expectedDurationMs >= 75_000L && normalizedDurationMs <= 46_000L) {
+                return StreamValidationResult(true, "返回时长疑似试听（${normalizedDurationMs / 1000}s）")
             }
         }
-        if (bitrate in 1 until 96_000) {
-            return StreamValidationResult(true, "码率过低（${bitrate / 1000}kbps）")
+        val bitrateKbps = if (bitrate >= 10_000) bitrate / 1000 else bitrate
+        if (bitrateKbps in 1 until 96) {
+            return StreamValidationResult(true, "码率过低（${bitrateKbps}kbps）")
         }
         if (sizeBytes > 0L && expectedDurationMs >= 60_000L && sizeBytes < 450_000L) {
             return StreamValidationResult(true, "文件体积过小（${sizeBytes / 1024}KB）")

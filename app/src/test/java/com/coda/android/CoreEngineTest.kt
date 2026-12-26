@@ -24,6 +24,7 @@ import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.model.TimedLyricLine
 import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.player.AudioStreamValidator
+import com.coda.android.core.player.LyricParser
 import com.coda.android.core.player.SourceHealthTracker
 import com.coda.android.core.player.selectBestCrossPlatformMatch
 import com.coda.android.core.player.SwitchCandidate
@@ -31,6 +32,7 @@ import com.coda.android.core.player.SwitchCandidateKind
 import com.coda.android.core.player.buildSmartRecommendations
 import com.coda.android.core.player.scoreCandidateMatch
 import com.coda.android.core.player.shouldPreservePositionOnSwitch
+import com.coda.android.core.plugins.PluginManifestValidator
 import com.coda.android.core.plugins.isNewerVersion
 import com.coda.android.core.plugins.looksForeignLyrics
 import com.coda.android.core.plugins.resolveCrossPlatformMatch
@@ -430,5 +432,48 @@ class CoreEngineTest {
         tracker.recordTrackFailure("wy:1", "official:qq", 10_000L)
         assertTrue(tracker.hasRecentTrackFailure("wy:1", "official:qq", 20_000L))
         assertFalse(tracker.hasRecentTrackFailure("wy:1", "official:qq", 10_000L + SourceHealthTracker.TRACK_FAILURE_TTL_MS + 1L))
+    }
+
+    @Test
+    fun v044_bitrateUnits_pluginId_zipLimit_andLyricOutroClamp() {
+        assertFalse(AudioStreamValidator.evaluateMetadata("https://a.com/x.mp3", false, 240_000L, 320, 9_600_000L, 240_000L).isTrialOrIncomplete)
+        assertFalse(AudioStreamValidator.evaluateMetadata("https://a.com/x.flac", false, 240_000L, 999, 28_000_000L, 240_000L).isTrialOrIncomplete)
+        val lowKbps = AudioStreamValidator.evaluateMetadata("https://a.com/x.mp3", false, 240_000L, 64, 1_900_000L, 240_000L)
+        assertTrue(lowKbps.isTrialOrIncomplete && lowKbps.reason.contains("64kbps"))
+        assertFalse(AudioStreamValidator.evaluateMetadata("https://a.com/x.mp3", false, 240L, 320, 9_600_000L, 240_000L).isTrialOrIncomplete)
+
+        assertTrue(PluginManifestValidator.isValidPluginId("com.example.music_1"))
+        assertFalse(PluginManifestValidator.isValidPluginId("../escape"))
+        assertFalse(PluginManifestValidator.isValidPluginId(".."))
+        assertFalse(PluginManifestValidator.isValidPluginId("bad/id"))
+
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            for (i in 0..PluginManifestValidator.MAX_ZIP_ENTRIES) {
+                zos.putNextEntry(java.util.zip.ZipEntry("f$i.txt"))
+                zos.write("x".toByteArray())
+                zos.closeEntry()
+            }
+        }
+        var rejected = false
+        try {
+            PluginManifestValidator.unpackCodaPlugin(baos.toByteArray())
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+
+        val yrcLines = LyricParser.parseLyricsData(
+            LyricsData(yrc = "[0,30000](0,500,0)你(500,15000,0)好\n[30000,2000](30000,500,0)再(30500,500,0)见")
+        )
+        assertEquals(2, yrcLines.size)
+        assertEquals(6_000L, yrcLines[0].words.last().durationMs)
+
+        val lrcLines = LyricParser.parseLyricsData(
+            LyricsData(lrc = "[00:10.00]短句\n[00:45.00]尾奏前最后一句歌词用来验证软结束时间\n")
+        )
+        assertEquals(2, lrcLines.size)
+        assertTrue((lrcLines[0].endMs - lrcLines[0].startMs) in 2_500L..8_000L)
+        assertTrue((lrcLines[1].endMs - lrcLines[1].startMs) in 2_500L..8_000L)
     }
 }

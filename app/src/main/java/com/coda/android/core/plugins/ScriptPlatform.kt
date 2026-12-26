@@ -307,7 +307,20 @@ class ScriptPlatform(
             obj.optJSONObject("headers")?.let { h ->
                 for (k in h.keys()) headers[k] = h.optString(k)
             }
-            ResolvedAudioStream(url, headers, displayName, obj.optString("quality", quality.apiValue))
+            val durationMs = if (obj.has("durationMs")) obj.optLong("durationMs", 0L) else obj.optLong("duration", 0L)
+            val bitrate = obj.optInt("bitrate", 0)
+            val sizeBytes = if (obj.has("sizeBytes")) obj.optLong("sizeBytes", 0L) else obj.optLong("size", 0L)
+            val isTrial = obj.optBoolean("isTrial", false) || obj.optJSONObject("freeTrialInfo") != null
+            ResolvedAudioStream(
+                url = url,
+                headers = headers,
+                sourceLabel = displayName,
+                quality = obj.optString("quality", quality.apiValue),
+                isTrial = isTrial,
+                durationMs = durationMs,
+                bitrate = bitrate,
+                sizeBytes = sizeBytes
+            )
         } else {
             val clean = raw.trim('"')
             if (clean.isBlank()) null else ResolvedAudioStream(clean, emptyMap(), displayName, quality.apiValue)

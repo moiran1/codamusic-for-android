@@ -524,16 +524,42 @@ class PlayerController(
     fun removeFromQueue(index: Int) {
         val q = _uiState.value.queue.toMutableList()
         if (index !in q.indices) return
-        q.removeAt(index)
         val cur = _uiState.value.currentIndex
+        val wasCurrent = index == cur
+        q.removeAt(index)
+        if (q.isEmpty()) {
+            flushListenTime()
+            prefetchJob?.cancel()
+            cacheManager.cancelActivePrefetch()
+            exoPlayer?.stop()
+            exoPlayer?.clearMediaItems()
+            _uiState.update {
+                it.copy(
+                    status = PlaybackStatus.IDLE,
+                    currentSong = null,
+                    queue = emptyList(),
+                    currentIndex = -1,
+                    durationMs = 0L,
+                    lyrics = emptyList(),
+                    activeSourceLabel = "",
+                    isBuffering = false,
+                    errorMessage = ""
+                )
+            }
+            _progressState.value = PlayerProgressState(0L, 0L, System.currentTimeMillis())
+            persistNow()
+            return
+        }
         val nextIdx = when {
-            q.isEmpty() -> -1
             index < cur -> cur - 1
-            index == cur -> cur.coerceAtMost(q.lastIndex)
+            wasCurrent -> cur.coerceAtMost(q.lastIndex)
             else -> cur
         }
         _uiState.update { it.copy(queue = q, currentIndex = nextIdx, currentSong = q.getOrNull(nextIdx)) }
         persistNow()
+        if (wasCurrent) {
+            loadCurrent(resetFailed = true, startPositionMs = 0L)
+        }
     }
 
     fun togglePlayPause() {

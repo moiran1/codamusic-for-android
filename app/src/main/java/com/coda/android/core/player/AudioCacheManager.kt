@@ -63,9 +63,23 @@ class AudioCacheManager(
         val safe = limitMb.coerceAtLeast(100)
         if (safe == maxLimitMb) return
         maxLimitMb = safe
-        cancelActivePrefetch()
-        runCatching { simpleCache?.release() }
-        simpleCache = createCacheSafe(safe)
+        // 不在播放期间 release() 正在使用的 SimpleCache，避免 ExoPlayer 崩溃；新上限在下次冷启动对 SimpleCache 生效，并立即清理 decryptedDir
+        pruneDecryptedDir()
+    }
+
+    private fun pruneDecryptedDir() {
+        runCatching {
+            val maxBytes = maxOf(50L * 1024L * 1024L, maxLimitMb.toLong() * 1024L * 1024L / 4L)
+            val files = decryptedDir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: return
+            var total = files.sumOf { it.length() }
+            for (f in files) {
+                if (total <= maxBytes) break
+                val len = f.length()
+                if (f.delete()) {
+                    total -= len
+                }
+            }
+        }
     }
 
     fun cancelActivePrefetch() {
@@ -163,6 +177,7 @@ class AudioCacheManager(
         val tmp = File(decryptedDir, "$digest.$ext.tmp")
         tmp.writeBytes(plain)
         tmp.renameTo(target)
+        pruneDecryptedDir()
         Pair(Uri.fromFile(target), true)
     }
 }

@@ -2,6 +2,27 @@
 
 本文件记录 `codamusic-for-android` 的所有版本变更。GitHub Actions 发布 Release 时会自动提取对应 `## [vX.Y.Z]` 章节作为说明。
 
+## [v0.4.4] - 2026-12-26
+
+同步三端统一热修复与审计安全加固：修复 `bitrate` 单位误判与音频元数据透传、`pendingCalls` 泄漏、受限并发竞速与重复请求，修复 `P-01`/`P-02`/`P-04`/`C-06`/`C-07`/`C-10`，并补齐长尾奏歌词归一化：
+
+### 紧急修复
+- **补齐音频元数据解析并修复 `bitrate` kbps/bps 单位误判**（`ScriptPlatform.kt`、`AudioStreamValidator.kt`）：`getAudioUrl` 解析 `durationMs`/`duration`、`bitrate`、`sizeBytes`/`size`、`isTrial`/`freeTrialInfo`；`AudioStreamValidator` 兼容 kbps/bps 与秒→毫秒防御换算。
+- **修复 `pendingCalls` 超时/取消泄漏与并发风暴**（`PluginRuntime.kt`、`LxRuntime.kt`、`PluginManager.kt`）：
+  - `invokeMember` 与 `getMusicUrl` 在 `finally` 中移除 `pendingCalls[callId]`；
+  - `resolveAudio` 复用唯一 `ownDeferred`（`1500ms` 独占窗口后不重复发起）；直连 LX 经 `Semaphore(3)` 限并发；跨平台回退改为仅在直连失败后执行（前 `2` 个命中平台 × 前 `2` 个健康 LX，`Semaphore(3)`）；
+  - `lx.getMusicUrl` 透传 `timeoutMs = 4500L`，记录失败前校验 `currentCoroutineContext().ensureActive()`，防止取消任务污染健康度。
+
+### 稳定性、安全与歌词修复
+- **修复移除当前播放歌曲未停播/切歌（`P-01`）**（`PlayerController.kt`）：队列清空时停止并清空播放器，移除当前曲目且队列非空时自动加载新曲。
+- **修复搜索结果竞态覆盖（`P-02`）**（`SearchScreen.kt`）：引入 `searchJob` 与 `searchGen` 丢弃过期响应。
+- **修复运行时调整缓存上限释放 `SimpleCache` 风险（`P-04`）**（`AudioCacheManager.kt`）：不再在播放中 `release()` `SimpleCache`，并新增 `decryptedDir` 按修改时间 LRU 清理。
+- **安全加固（`C-06`、`C-07`、`C-10`）**（`PluginManifestValidator.kt`、`PluginManager.kt`、`AndroidManifest.xml`）：校验 `manifest.id`（`^[A-Za-z0-9._-]{1,64}$`、禁止 `..`）与 `canonicalPath` 前缀；限制 ZIP `<= 200` 条目 / `<= 50MB` 解压总量；`android:allowBackup="false"`。
+- **歌词长尾奏与异常单字归一化**（`LyricParser.kt`）：单字时长钳制 `[0, 6000ms]`；纯 LRC 长间奏/尾奏（`> 8000ms`）按字数估算软结束。
+
+### 测试
+- 在 `CoreEngineTest.kt` 新增 `v044_bitrateUnits_pluginId_zipLimit_andLyricOutroClamp` 单元测试。
+
 ## [v0.4.3] - 2026-12-26
 
 对齐 iOS Mune / HarmonyOS 三端统一最优 `QualityRace` 全源并发竞速匹配引擎，并补齐插件源一键安装/独立多转圈/已装标注、网页登录确认按钮与切歌进度瞬时归零：

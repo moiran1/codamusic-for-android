@@ -23,12 +23,23 @@ data class UnpackedCodaPlugin(
 )
 
 object PluginManifestValidator {
+    const val MAX_ZIP_ENTRIES = 200
+    const val MAX_ZIP_TOTAL_BYTES = 50L * 1024L * 1024L
+    private val PLUGIN_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
+
+    fun isValidPluginId(id: String): Boolean {
+        val trimmed = id.trim()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed.contains("..")) return false
+        return PLUGIN_ID_REGEX.matches(trimmed)
+    }
+
     fun parseManifest(rawJson: String): PluginManifest {
         val obj = JSONObject(rawJson)
         val id = obj.optString("id").trim()
         val name = obj.optString("name", id).trim()
         val version = obj.optString("version", "0.1.0").trim()
         require(id.isNotEmpty()) { "plugin.json 缺少 id" }
+        require(isValidPluginId(id)) { "plugin.json 中的 id 非法：$id" }
         require(name.isNotEmpty()) { "plugin.json 缺少 name" }
 
         val permissions = readStringList(obj.optJSONArray("permissions"))
@@ -72,11 +83,28 @@ object PluginManifestValidator {
     fun unpackCodaPlugin(zipBytes: ByteArray): UnpackedCodaPlugin {
         val entries = linkedMapOf<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var entryCount = 0
+            var totalBytes = 0L
+            val buf = ByteArray(8192)
             var entry = zis.nextEntry
             while (entry != null) {
+                entryCount += 1
+                if (entryCount > MAX_ZIP_ENTRIES) {
+                    throw IllegalArgumentException("压缩包条目过多（超过 $MAX_ZIP_ENTRIES）")
+                }
                 if (!entry.isDirectory) {
                     val norm = entry.name.trimStart('/').replace('\\', '/')
-                    entries[norm] = zis.readBytes()
+                    val out = java.io.ByteArrayOutputStream()
+                    while (true) {
+                        val n = zis.read(buf)
+                        if (n <= 0) break
+                        totalBytes += n
+                        if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+                            throw IllegalArgumentException("压缩包总解压体积超出 50MB 上限")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    entries[norm] = out.toByteArray()
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry

@@ -41,6 +41,7 @@ object LyricParser {
                 sorted[i] = sorted[i].copy(endMs = nextStart)
             }
         }
+        normalizeLineEndings(sorted)
 
         if (data.tlyric.isNotBlank()) {
             val trans = parseLrc(data.tlyric)
@@ -51,6 +52,42 @@ object LyricParser {
             attachAuxiliary(sorted, roma) { line, txt -> line.copy(romanization = txt) }
         }
         return sorted
+    }
+
+    private const val MAX_WORD_DURATION_MS = 6_000L
+    private const val LONG_GAP_THRESHOLD_MS = 8_000L
+    private const val MIN_ESTIMATED_LINE_MS = 2_500L
+    private const val MAX_ESTIMATED_LINE_MS = 8_000L
+    private const val MS_PER_CHAR_ESTIMATE = 320L
+
+    private fun normalizeLineEndings(lines: MutableList<TimedLyricLine>) {
+        for (i in lines.indices) {
+            val line = lines[i]
+            val nextStart = lines.getOrNull(i + 1)?.startMs
+            if (line.words.isNotEmpty()) {
+                var lastEnd = line.startMs
+                val clampedWords = line.words.map { w ->
+                    val dur = w.durationMs.coerceIn(0L, MAX_WORD_DURATION_MS)
+                    val end = w.startMs + dur
+                    if (end > lastEnd) lastEnd = end
+                    if (dur == w.durationMs) w else w.copy(durationMs = dur)
+                }
+                val newEnd = if (lastEnd > line.startMs) {
+                    if (nextStart != null) minOf(lastEnd, nextStart) else lastEnd
+                } else {
+                    line.endMs
+                }
+                lines[i] = line.copy(endMs = newEnd, words = clampedWords)
+            } else {
+                val gap = if (nextStart != null) nextStart - line.startMs else line.endMs - line.startMs
+                if (gap > LONG_GAP_THRESHOLD_MS || (nextStart == null && (line.endMs <= line.startMs || gap > LONG_GAP_THRESHOLD_MS))) {
+                    val est = (line.text.trim().length * MS_PER_CHAR_ESTIMATE)
+                        .coerceIn(MIN_ESTIMATED_LINE_MS, MAX_ESTIMATED_LINE_MS)
+                    val dur = if (nextStart != null) minOf(est, (nextStart - line.startMs).coerceAtLeast(0L)) else est
+                    lines[i] = line.copy(endMs = line.startMs + dur)
+                }
+            }
+        }
     }
 
     fun parseLrc(text: String): List<TimedLyricLine> {

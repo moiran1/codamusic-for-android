@@ -146,7 +146,11 @@ class PluginRuntime(
         val def = CompletableDeferred<String>()
         pendingCalls[callId] = def
         sb.invoke(callId, sourceId, capability, member, args.toString())
-        return withTimeout(timeoutMs) { def.await() }
+        return try {
+            withTimeout(timeoutMs) { def.await() }
+        } finally {
+            pendingCalls.remove(callId)
+        }
     }
 
     fun dispose() {

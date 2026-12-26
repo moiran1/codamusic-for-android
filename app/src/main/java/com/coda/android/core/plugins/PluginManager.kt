@@ -27,7 +27,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -450,7 +452,15 @@ class PluginManager(
         val unpacked = withContext(Dispatchers.IO) {
             PluginManifestValidator.unpackCodaPlugin(bytes)
         }
-        val dir = File(pluginsDir, unpacked.manifest.id).apply { mkdirs() }
+        require(PluginManifestValidator.isValidPluginId(unpacked.manifest.id)) {
+            "插件 id 不合法：${unpacked.manifest.id}"
+        }
+        val dir = File(pluginsDir, unpacked.manifest.id)
+        val baseCanonical = pluginsDir.canonicalPath + File.separator
+        require(dir.canonicalPath.startsWith(baseCanonical)) {
+            "插件目录越界：${unpacked.manifest.id}"
+        }
+        dir.mkdirs()
         val scriptFile = File(dir, "main.js")
         val localesFile = File(dir, "locales.json")
         withContext(Dispatchers.IO) {
@@ -569,7 +579,13 @@ class PluginManager(
         rt?.dispose()
         pluginStatuses.remove(pluginId)
         prefs.installedPlugins = prefs.installedPlugins.filterNot { it.manifest.id == pluginId }
-        File(pluginsDir, pluginId).deleteRecursively()
+        if (PluginManifestValidator.isValidPluginId(pluginId)) {
+            val dir = File(pluginsDir, pluginId)
+            val baseCanonical = pluginsDir.canonicalPath + File.separator
+            if (dir.canonicalPath.startsWith(baseCanonical)) {
+                dir.deleteRecursively()
+            }
+        }
         bumpVersion()
     }
 
@@ -721,6 +737,7 @@ class PluginManager(
             null
         }
         if (stream == null || stream.url.isBlank()) {
+            currentCoroutineContext().ensureActive()
             sourceHealthTracker.recordFailure(sKey)
             sourceHealthTracker.recordTrackFailure(originalSong.stableKey, sKey)
             return null
@@ -735,6 +752,7 @@ class PluginManager(
             expectedDurationMs = expectedDur
         )
         if (check.isTrialOrIncomplete) {
+            currentCoroutineContext().ensureActive()
             previewFallback.compareAndSet(null, stream.copy(isTrial = true))
             sourceHealthTracker.recordTrackFailure(originalSong.stableKey, sKey)
             return null
@@ -768,10 +786,19 @@ class PluginManager(
         var lastErr = "返回空链接"
 
         for (qToken in chain) {
+            currentCoroutineContext().ensureActive()
             if (declared.isNotEmpty() && qToken.lowercase() !in declared) continue
             val url = try {
                 withTimeoutOrNull(4_500L) {
-                    lx.getMusicUrl(lxPlatform, qToken, targetSong.id, targetSong.title, targetSong.artistText, targetSong.album?.name ?: "")
+                    lx.getMusicUrl(
+                        lxPlatform,
+                        qToken,
+                        targetSong.id,
+                        targetSong.title,
+                        targetSong.artistText,
+                        targetSong.album?.name ?: "",
+                        timeoutMs = 4_500L
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -789,6 +816,7 @@ class PluginManager(
             recordLxResolveStatus(lx.id, true)
             return ResolvedAudioStream(url, emptyMap(), label, qToken, isTrial = false)
         }
+        currentCoroutineContext().ensureActive()
         sourceHealthTracker.recordFailure(sKey)
         sourceHealthTracker.recordTrackFailure(originalSong.stableKey, trackSKey)
         recordLxResolveStatus(lx.id, false, lastErr)
@@ -796,11 +824,11 @@ class PluginManager(
     }
 
     /**
-     * 统一 QualityRace 全源并发竞速引擎（对齐 iOS Mune / HarmonyOS 版）：
-     * 1. 未冷却且非 VIP 原平台享 800ms 独占窗口，超时/试听/失败立刻错峰拉起全源并发；
-     * 2. 多 LX 脚本按健康度排序并并发首胜，补齐音质降档链；
-     * 3. 跨平台 3 路并发搜索（10 分钟匹配缓存 + 210 分评分 ≥ 85）→ 跨平台官方与 LX 并发首胜；
-     * 4. 严禁吞掉 CancellationException，首胜立刻取消其余慢协程；试听仅垫底返回。
+     * 统一 QualityRace 受限并发竞速引擎（对齐 iOS Mune / HarmonyOS 版）：
+     * 1. 创建唯一原平台 Deferred，未冷却且非 VIP 享 1500ms 独占窗口；超时不重复发起，阶段 B 直接复用；
+     * 2. 直连 LX 使用 Semaphore(3) 受限并发首胜，避免单 WebView 沙箱并发风暴；
+     * 3. 仅在直连官方与直连 LX 均失败后才触发跨平台回退（前 2 个命中平台 × 前 2 个健康 LX，总并发 <= 3）；
+     * 4. 严禁吞掉 CancellationException，记录失败前校验 ensureActive()；试听仅垫底返回。
      */
     suspend fun resolveAudio(
         song: Song,
@@ -819,20 +847,6 @@ class PluginManager(
             !sourceHealthTracker.isInCooldown(ownSourceKey!!) &&
             !sourceHealthTracker.hasRecentTrackFailure(song.stableKey, ownSourceKey)
 
-        // 阶段 A：800ms 原平台独占窗口
-        if (ownCanStagger && own != null) {
-            val fastHit = withTimeoutOrNull(800L) {
-                attemptOfficialSource(own, song, song, quality, previewFallback)
-            }
-            if (fastHit != null) return fastHit
-        }
-
-        // 阶段 B：全源并发竞速首胜（Channel 收集首个非空结果后立刻 cancel 所有慢任务）
-        val otherPlatforms = ordered.filter { it.sourceId != song.provider && it.canSearch() && it.displayName !in skipLabels }
-        val rankedOtherKeys = sourceHealthTracker.rankSources(otherPlatforms.map { "official:${it.sourceId}" })
-        val otherRankMap = rankedOtherKeys.withIndex().associate { it.value to it.index }
-        val sortedOthers = otherPlatforms.sortedBy { otherRankMap["official:${it.sourceId}"] ?: Int.MAX_VALUE }
-
         val readyLxList = if (tryLx) {
             val rawLx = lxRuntimes.values.filter { it.isReady }
             val rankedLxKeys = sourceHealthTracker.rankSources(rawLx.map { "lx:${it.id}" })
@@ -840,84 +854,40 @@ class PluginManager(
             rawLx.sortedBy { lxRankMap["lx:${it.id}"] ?: Int.MAX_VALUE }
         } else emptyList()
 
-        val winner: ResolvedAudioStream? = coroutineScope {
+        val directWinner: ResolvedAudioStream? = coroutineScope {
+            val ownDeferred = if (own != null && !sourceHealthTracker.hasRecentTrackFailure(song.stableKey, ownSourceKey!!)) {
+                async { attemptOfficialSource(own, song, song, quality, previewFallback) }
+            } else null
+
+            // 阶段 A：1500ms 原平台独占窗口（超时不取消 ownDeferred，阶段 B 直接复用）
+            if (ownCanStagger && ownDeferred != null) {
+                val fastHit = withTimeoutOrNull(1_500L) { ownDeferred.await() }
+                if (fastHit != null) {
+                    return@coroutineScope fastHit
+                }
+            }
+
+            // 阶段 B：直连竞速（复用 ownDeferred + 直连 LX Semaphore(3)）
             val resultChannel = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
             val jobs = mutableListOf<kotlinx.coroutines.Job>()
-
-            if (own != null && !sourceHealthTracker.hasRecentTrackFailure(song.stableKey, ownSourceKey!!)) {
+            if (ownDeferred != null) {
                 jobs += launch {
-                    attemptOfficialSource(own, song, song, quality, previewFallback)?.let { resultChannel.trySend(it) }
+                    ownDeferred.await()?.let { resultChannel.trySend(it) }
                 }
             }
-
-            if (tryLx) {
+            if (tryLx && readyLxList.isNotEmpty()) {
+                val directLxSem = Semaphore(3)
                 for (lx in readyLxList) {
                     jobs += launch {
-                        resolveSingleLxRuntime(lx, song, song, quality, skipLabels, crossPlatform = false)
-                            ?.let { resultChannel.trySend(it) }
-                    }
-                }
-            }
-
-            if (sortedOthers.isNotEmpty()) {
-                jobs += launch {
-                    val searchQuery = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
-                    if (searchQuery.isEmpty()) return@launch
-                    val sem = Semaphore(3)
-                    val matched = ConcurrentHashMap<String, Song>()
-                    coroutineScope {
-                        sortedOthers.map { p ->
-                            async {
-                                val cached = getCachedCrossMatch(p.sourceId, song.stableKey)
-                                if (cached != null) {
-                                    matched[p.sourceId] = cached
-                                } else {
-                                    val found = sem.withPermit {
-                                        try {
-                                            withTimeoutOrNull(4_500L) {
-                                                selectBestCrossPlatformMatch(song, p.searchSongs(searchQuery, 6))
-                                            }
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                            null
-                                        }
-                                    }
-                                    if (found != null) {
-                                        putCachedCrossMatch(p.sourceId, song.stableKey, found)
-                                        matched[p.sourceId] = found
-                                    }
-                                }
-                            }
-                        }.awaitAll()
-                    }
-                    if (matched.isEmpty()) return@launch
-                    coroutineScope {
-                        if (tryOfficial) {
-                            for (p in sortedOthers) {
-                                val target = matched[p.sourceId] ?: continue
-                                if (sourceHealthTracker.hasRecentTrackFailure(song.stableKey, "official:${p.sourceId}")) continue
-                                launch {
-                                    attemptOfficialSource(p, target, song, quality, previewFallback)?.let { resultChannel.trySend(it) }
-                                }
-                            }
-                        }
-                        if (tryLx) {
-                            for (p in sortedOthers) {
-                                val target = matched[p.sourceId] ?: continue
-                                for (lx in readyLxList) {
-                                    launch {
-                                        resolveSingleLxRuntime(lx, target, song, quality, skipLabels, crossPlatform = true)
-                                            ?.let { resultChannel.trySend(it) }
-                                    }
-                                }
-                            }
-                        }
+                        directLxSem.withPermit {
+                            resolveSingleLxRuntime(lx, song, song, quality, skipLabels, crossPlatform = false)
+                        }?.let { resultChannel.trySend(it) }
                     }
                 }
             }
 
             if (jobs.isEmpty()) {
+                ownDeferred?.cancel()
                 null
             } else {
                 val watcher = launch {
@@ -927,12 +897,97 @@ class PluginManager(
                 val first = resultChannel.receiveCatching().getOrNull()
                 watcher.cancel()
                 jobs.forEach { it.cancel() }
+                if (first != null) ownDeferred?.cancel()
                 first
             }
         }
 
-        if (winner != null) return winner
+        if (directWinner != null) return directWinner
 
+        // 阶段 C：仅在直连官方与直连 LX 均失败后才执行跨平台回退（前 2 个命中平台 × 前 2 个健康 LX，总并发 <= 3）
+        val otherPlatforms = if (tryOfficial || tryLx) {
+            ordered.filter { it.sourceId != song.provider && it.canSearch() && it.displayName !in skipLabels }
+        } else emptyList()
+        val rankedOtherKeys = sourceHealthTracker.rankSources(otherPlatforms.map { "official:${it.sourceId}" })
+        val otherRankMap = rankedOtherKeys.withIndex().associate { it.value to it.index }
+        val sortedOthers = otherPlatforms.sortedBy { otherRankMap["official:${it.sourceId}"] ?: Int.MAX_VALUE }
+
+        if (sortedOthers.isNotEmpty()) {
+            val searchQuery = "${song.title} ${song.artistText.substringBefore(" /")}".trim()
+            if (searchQuery.isNotEmpty()) {
+                val sem = Semaphore(3)
+                val matched = ConcurrentHashMap<String, Song>()
+                coroutineScope {
+                    sortedOthers.map { p ->
+                        async {
+                            val cached = getCachedCrossMatch(p.sourceId, song.stableKey)
+                            if (cached != null) {
+                                matched[p.sourceId] = cached
+                            } else {
+                                val found = sem.withPermit {
+                                    try {
+                                        withTimeoutOrNull(4_500L) {
+                                            selectBestCrossPlatformMatch(song, p.searchSongs(searchQuery, 6))
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                }
+                                if (found != null) {
+                                    putCachedCrossMatch(p.sourceId, song.stableKey, found)
+                                    matched[p.sourceId] = found
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val topMatchedPlatforms = sortedOthers.filter { matched.containsKey(it.sourceId) }.take(2)
+                val topLx = readyLxList.take(2)
+                if (topMatchedPlatforms.isNotEmpty()) {
+                    val crossWinner: ResolvedAudioStream? = coroutineScope {
+                        val crossChannel = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
+                        val crossSem = Semaphore(3)
+                        val crossJobs = mutableListOf<kotlinx.coroutines.Job>()
+                        for (p in topMatchedPlatforms) {
+                            val target = matched[p.sourceId] ?: continue
+                            if (tryOfficial && !sourceHealthTracker.hasRecentTrackFailure(song.stableKey, "official:${p.sourceId}")) {
+                                crossJobs += launch {
+                                    crossSem.withPermit {
+                                        attemptOfficialSource(p, target, song, quality, previewFallback)
+                                    }?.let { crossChannel.trySend(it) }
+                                }
+                            }
+                            if (tryLx && topLx.isNotEmpty()) {
+                                for (lx in topLx) {
+                                    crossJobs += launch {
+                                        crossSem.withPermit {
+                                            resolveSingleLxRuntime(lx, target, song, quality, skipLabels, crossPlatform = true)
+                                        }?.let { crossChannel.trySend(it) }
+                                    }
+                                }
+                            }
+                        }
+                        if (crossJobs.isEmpty()) {
+                            null
+                        } else {
+                            val watcher = launch {
+                                crossJobs.forEach { it.join() }
+                                crossChannel.close()
+                            }
+                            val first = crossChannel.receiveCatching().getOrNull()
+                            watcher.cancel()
+                            crossJobs.forEach { it.cancel() }
+                            first
+                        }
+                    }
+                    if (crossWinner != null) return crossWinner
+                }
+            }
+        }
+
+        // 阶段 D：试听兜底
         val fb = previewFallback.get()
         if (fb != null) {
             val label = if (fb.sourceLabel.contains("试听")) fb.sourceLabel else "${fb.sourceLabel} · 试听"

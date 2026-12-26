@@ -112,7 +112,11 @@ class LxRuntime(
             .toString()
 
         sb.invoke(callId, "", "", "", payload)
-        return withTimeout(timeoutMs) { def.await() }
+        return try {
+            withTimeout(timeoutMs) { def.await() }
+        } finally {
+            pendingCalls.remove(callId)
+        }
     }
 
     fun dispose() {
