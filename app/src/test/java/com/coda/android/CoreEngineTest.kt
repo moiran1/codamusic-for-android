@@ -27,10 +27,6 @@ import com.coda.android.core.player.AudioStreamValidator
 import com.coda.android.core.player.SourceHealthTracker
 import com.coda.android.core.player.selectBestCrossPlatformMatch
 import com.coda.android.core.player.SwitchCandidate
-import com.coda.android.core.model.AudioQuality
-import com.coda.android.core.player.AudioStreamValidator
-import com.coda.android.core.player.SourceHealthTracker
-import com.coda.android.core.player.selectBestCrossPlatformMatch
 import com.coda.android.core.player.SwitchCandidateKind
 import com.coda.android.core.player.buildSmartRecommendations
 import com.coda.android.core.player.scoreCandidateMatch

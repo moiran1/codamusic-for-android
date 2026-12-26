@@ -123,7 +123,7 @@ fun scoreCandidateMatch(reference: Song, candidate: Song): Int {
         score += 10
     }
     if (AudioStreamValidator.isVersionMismatch(reference.title, candidate.title)) {
-        score -= 65
+        score -= 25
     }
     return score
 }
