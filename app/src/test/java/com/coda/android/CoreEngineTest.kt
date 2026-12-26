@@ -24,7 +24,6 @@ import com.coda.android.core.model.SourceSelectionMode
 import com.coda.android.core.model.TimedLyricLine
 import com.coda.android.core.model.AudioQuality
 import com.coda.android.core.player.AudioStreamValidator
-import com.coda.android.core.player.LyricParser
 import com.coda.android.core.player.SourceHealthTracker
 import com.coda.android.core.player.selectBestCrossPlatformMatch
 import com.coda.android.core.player.SwitchCandidate
@@ -32,7 +31,6 @@ import com.coda.android.core.player.SwitchCandidateKind
 import com.coda.android.core.player.buildSmartRecommendations
 import com.coda.android.core.player.scoreCandidateMatch
 import com.coda.android.core.player.shouldPreservePositionOnSwitch
-import com.coda.android.core.plugins.PluginManifestValidator
 import com.coda.android.core.plugins.isNewerVersion
 import com.coda.android.core.plugins.looksForeignLyrics
 import com.coda.android.core.plugins.resolveCrossPlatformMatch
